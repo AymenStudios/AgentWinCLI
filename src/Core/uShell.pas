@@ -24,11 +24,13 @@ type
   public
     class function RunExternal(Ctx: TExecContext; const ExeName: string;
       const Args: TArray<string>; const StdinData: string = '';
-      TimeoutMs: Cardinal = 120000; MergeStderr: Boolean = False): TExternalProcResult;
+      TimeoutMs: Cardinal = 120000; MergeStderr: Boolean = False;
+      PassThroughConsole: Boolean = False): TExternalProcResult;
     class function ExecuteSingle(Ctx: TExecContext; const Cmd: TSimpleCommand;
-      const StdinData: string; HasStdin: Boolean; out LocalFormat: TOutputFormat): TCommandResult;
+      const StdinData: string; HasStdin: Boolean; out LocalFormat: TOutputFormat;
+      AllowPassThrough: Boolean = False): TCommandResult;
     class function ExecutePipeline(Ctx: TExecContext; const Pipe: TPipeline;
-      out EffectiveFormat: TOutputFormat): TCommandResult;
+      out EffectiveFormat: TOutputFormat; AllowPassThrough: Boolean = False): TCommandResult;
     class function ExecuteLine(Ctx: TExecContext; const Line: string;
       RenderOutput: Boolean = True): TCommandResult;
     class function ExecuteScript(Ctx: TExecContext; const ScriptPath: string): TCommandResult;
@@ -165,7 +167,8 @@ end;
 
 class function TShellEngine.RunExternal(Ctx: TExecContext; const ExeName: string;
   const Args: TArray<string>; const StdinData: string;
-  TimeoutMs: Cardinal; MergeStderr: Boolean): TExternalProcResult;
+  TimeoutMs: Cardinal; MergeStderr: Boolean;
+  PassThroughConsole: Boolean): TExternalProcResult;
 var
   SA: TSecurityAttributes;
   HOutRead, HOutWrite: THandle;
@@ -227,6 +230,28 @@ begin
   end;
 
   UniqueString(CmdLine);
+
+  // Interactive console passthrough (for TTY tools like `gh auth login`, `ssh`, `python`, etc.)
+  if PassThroughConsole then
+  begin
+    ZeroMemory(@SI, SizeOf(SI));
+    SI.cb := SizeOf(SI);
+    ZeroMemory(@PI, SizeOf(PI));
+    if not CreateProcess(nil, PChar(CmdLine), nil, nil, True, 0, nil, PChar(Ctx.Cwd), SI, PI) then
+    begin
+      Result.ErrorMessage := Format('Failed to launch "%s": %s',
+        [ExeName, SysErrorMessage(GetLastError)]);
+      Exit;
+    end;
+    WaitForSingleObject(PI.hProcess, INFINITE);
+    if GetExitCodeProcess(PI.hProcess, ExitCode) then
+      Result.ExitCode := Integer(ExitCode)
+    else
+      Result.ExitCode := 1;
+    CloseHandle(PI.hProcess);
+    CloseHandle(PI.hThread);
+    Exit;
+  end;
 
   ZeroMemory(@SA, SizeOf(SA));
   SA.nLength := SizeOf(SA);
@@ -361,7 +386,7 @@ end;
 
 class function TShellEngine.ExecuteSingle(Ctx: TExecContext;
   const Cmd: TSimpleCommand; const StdinData: string; HasStdin: Boolean;
-  out LocalFormat: TOutputFormat): TCommandResult;
+  out LocalFormat: TOutputFormat; AllowPassThrough: Boolean): TCommandResult;
 var
   ExpandedArgs, CleanArgs, SubArgs: TArray<string>;
   LocalNoColor: Boolean;
@@ -444,7 +469,9 @@ begin
   end;
 
   // External Windows process
-  ExtRes := RunExternal(Ctx, CmdName, SubArgs, EffectiveStdin, 120000, Cmd.MergeStderr);
+  var UsePassThrough := AllowPassThrough and (LocalFormat <> ofJson) and (LocalFormat <> ofNdJson) and
+    (not EffectiveHasStdin) and (Cmd.RedirectOut = '') and (Cmd.RedirectIn = '');
+  ExtRes := RunExternal(Ctx, CmdName, SubArgs, EffectiveStdin, 120000, Cmd.MergeStderr, UsePassThrough);
   JObj := TJSONObject.Create;
   JObj.AddPair('command', CmdName);
   JObj.AddPair('exitCode', TJSONNumber.Create(ExtRes.ExitCode));
@@ -473,13 +500,15 @@ begin
 end;
 
 class function TShellEngine.ExecutePipeline(Ctx: TExecContext;
-  const Pipe: TPipeline; out EffectiveFormat: TOutputFormat): TCommandResult;
+  const Pipe: TPipeline; out EffectiveFormat: TOutputFormat;
+  AllowPassThrough: Boolean): TCommandResult;
 var
   I: Integer;
   StageIn: string;
   HasIn: Boolean;
   StageFmt: TOutputFormat;
   StageRes: TCommandResult;
+  StagePass: Boolean;
 begin
   Result := TCommandResult.Ok('');
   EffectiveFormat := Ctx.Format;
@@ -488,7 +517,9 @@ begin
 
   for I := 0 to High(Pipe.Stages) do
   begin
-    StageRes := ExecuteSingle(Ctx, Pipe.Stages[I], StageIn, HasIn, StageFmt);
+    StagePass := AllowPassThrough and (Length(Pipe.Stages) = 1) and
+      (Pipe.Stages[I].RedirectOut = '') and (Pipe.Stages[I].RedirectIn = '') and not HasIn;
+    StageRes := ExecuteSingle(Ctx, Pipe.Stages[I], StageIn, HasIn, StageFmt, StagePass);
     EffectiveFormat := StageFmt;
 
     // Output redirection on this stage
@@ -548,7 +579,8 @@ begin
 
     Result.FreeData;
     var PipeFmt: TOutputFormat;
-    PipeRes := ExecutePipeline(Ctx, Pipelines[I], PipeFmt);
+    var CanPassThrough := RenderOutput and Ctx.Interactive and (not Ctx.AgentMode) and (not Ctx.Quiet);
+    PipeRes := ExecutePipeline(Ctx, Pipelines[I], PipeFmt, CanPassThrough);
     Ctx.LastExitCode := PipeRes.ExitCode;
     Result := PipeRes;
 
