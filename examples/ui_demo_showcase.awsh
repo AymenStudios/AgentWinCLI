@@ -1,0 +1,91 @@
+# ui_demo_showcase.awsh — Interactive VCL UI Toolkit Showcase
+# Run: awcli -f examples\ui_demo_showcase.awsh
+
+ui toast "AgentWinCLI UI Showcase" "Pick any Modern Win11 VCL UI demo from the menu!" --type=info --position=bottom-right --duration=2500
+
+let running = true
+while $running
+  let choice = $(ui pick --title="AgentWinCLI — Modern Win11 UI Toolkit Demos (Atlasco Polytechnology)" --items="0. Launch AgentWinCLI Desktop Studio,1. About Dialog,2. Dynamic Form Builder,3. Multi-Select Checklist,4. Advanced Toasts (Info/Success/Warn/Error),5. VS Code Command Palette,6. Modern Status Card & Tabbed Viewer,7. Progress Bar (Determinate + Marquee),8. Live System Dashboard,9. JSON Tree Inspector (Live sysinfo),10. Filterable JSON Table (Live Processes),11. Data Grid Viewer (CSV),12. Code Editor & Side-by-Side Diff,13. Color, Font & Monitors,14. Screenshot + Image Preview & Windows")
+
+  if $? != 0
+    let running = false
+    break
+  end
+
+  if startswith($choice, "0.")
+    ui studio
+
+  elif startswith($choice, "1.")
+    ui about
+
+  elif startswith($choice, "2.")
+    let raw = $(ui form --title="Deploy Configuration" --fields="service:text:api-gateway,host:text:https://localhost:8080,workers:number:4,env:choice:dev|staging|prod,tls:check:true,apiKey:password:" --json)
+    if $? == 0
+      echo $raw | ui json --title="Form Result (JSON)"
+    end
+
+  elif startswith($choice, "3.")
+    let picked = $(ui multi --title="Select Modules to Install" --items="Core Shell,FireDAC Database,MCP Server,VCL UI Toolkit,AI Agent Brain,Windows Terminal Profile")
+    if $? == 0
+      ui msg "You selected:\n$picked" --title="Multi-Select Result" --type=info
+    end
+
+  elif startswith($choice, "4.")
+    ui toast "Build Succeeded" "All 12 Delphi units compiled with 0 errors." --type=success --position=bottom-right --duration=2200
+    ui toast "High Memory" "Working set exceeded 85% threshold." --type=warn --position=top-right --duration=2200
+    ui toast "Connection Refused" "Could not reach 127.0.0.1:5432." --type=error --position=bottom-left --duration=2200
+
+  elif startswith($choice, "5.")
+    let cmd = $(ui palette)
+    if $? == 0
+      ui toast "Palette Selection" "You chose: $cmd" --type=success --duration=2200
+    end
+
+  elif startswith($choice, "6.")
+    ui card --title="Deployment Ready" --subtitle="Atlasco Polytechnology — Release v1.0.0" --badge="VERIFIED" --type=success --body="All unit tests passed, MCP server is online, and FireDAC profiles are verified."
+    ui tabs --title="Release Inspection" --tabs="Summary:AgentWinCLI v1.0.0\nAuthor: Aymen Abdelouahab|Build:Platform: Win64\nCompression: LZMA2 Ultra64|MCP:29 Tools\n5 Resources\n4 Prompts"
+
+  elif startswith($choice, "7.")
+    ui progress --title="Step 1/2" --text="Compiling modules (65%)..." --percent=65 --duration=1800
+    ui progress --title="Step 2/2" --text="Finalizing package (marquee)..." --marquee --duration=1800
+    ui toast "Done!" "Progress bar demo complete." --type=success --duration=2200
+
+  elif startswith($choice, "8.")
+    ui dashboard --title="AgentWinCLI Live System Dashboard"
+
+  elif startswith($choice, "9.")
+    sysinfo --json | ui json --title="Live Windows System Info (JSON Tree)"
+
+  elif startswith($choice, "10.")
+    ps --json | ui table --title="Live Windows Processes (Filterable JSON Table)"
+
+  elif startswith($choice, "11.")
+    let csv = "ID,Feature,Category,Status\n1,Full Shell,Core,Ready\n2,FireDAC DB,Database,Ready\n3,MCP 2024-11-05,AI Agent,Ready\n4,Modern Win11 UI,Desktop,Ready\n5,Agent Brain DB,AI Memory,Ready"
+    write examples\_demo_grid.csv --content=$csv
+    ui grid examples\_demo_grid.csv --title="AgentWinCLI Feature Matrix"
+    rm examples\_demo_grid.csv
+
+  elif startswith($choice, "12.")
+    write examples\_demo_v1.txt --content="AgentWinCLI v0.9\nStatus: Draft\nShell: Basic"
+    write examples\_demo_v2.txt --content="AgentWinCLI v1.0\nStatus: Production\nShell: Full + Scripting + MCP + Win11 UI"
+    ui diff examples\_demo_v1.txt examples\_demo_v2.txt
+    ui edit examples\_demo_v2.txt --title="Edit Demo File"
+    rm examples\_demo_v1.txt
+    rm examples\_demo_v2.txt
+
+  elif startswith($choice, "13.")
+    let col = $(ui color)
+    let fnt = $(ui font)
+    let mons = $(ui monitors)
+    ui card --title="Display & Style Info" --subtitle="System Metrics" --badge="UI" --body="Color: $col\nFont: $fnt\n\n$mons"
+
+  elif startswith($choice, "14.")
+    let shot = "examples\_demo_screen.png"
+    ui screenshot --out=$shot
+    ui preview $shot --title="Desktop Screenshot Preview"
+    ui windows --json | ui table --title="Visible Desktop Windows"
+    rm $shot
+  end
+end
+
+ui toast "Goodbye!" "AgentWinCLI UI Showcase closed." --duration=1800

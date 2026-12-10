@@ -1,0 +1,39 @@
+# 08_code_edit_workflow.awsh — Automated Code Creation, Inspection, Surgical Edit & Diff
+# Demonstrates how AI agents & developers edit source code cleanly without PowerShell or Python.
+# Run: awcli -f examples\08_code_edit_workflow.awsh
+
+import "examples\helpers.awsh"
+
+let f1 = "examples\_sample_service.ts"
+let f2 = "examples\_sample_service.bak.ts"
+
+header "1. Create Sample Source File"
+write $f1 --content="export class UserService {\n  private timeout = 3000;\n\n  // TODO: add retry logic\n  async fetchUser(id: number) {\n    return fetch('/api/users/' + id);\n  }\n}\n"
+cp $f1 $f2
+cat $f1 -n
+
+header "2. Inspect Symbols (outline) & TODOs"
+outline $f1
+todo $f1
+
+header "3. Dry-Run Preview of Surgical Edit"
+edit $f1 --find="private timeout = 3000;" --replace="private timeout = 10000;" --dry-run
+
+header "4. Apply Exact Find/Replace Edit"
+edit $f1 --find="private timeout = 3000;" --replace="private timeout = 10000;"
+edit $f1 --find="// TODO: add retry logic" --replace="// Retry policy configured (3 attempts)"
+
+header "5. Line-Range Edit (Add method on lines 5..7)"
+edit $f1 --start=5 --end=7 --content="  async fetchUser(id: number) {\n    const res = await fetch('/api/v2/users/' + id);\n    return res.json();\n  }"
+
+header "6. Diff Before vs After"
+diff $f2 $f1
+
+header "7. Verify with grep & assert"
+let hits = $(grep "api/v2/users" $f1)
+assert contains($hits, "api/v2/users") -- Expected v2 endpoint in edited file!
+log_ok "Code edit workflow verified cleanly!"
+
+# Cleanup temporary files
+rm $f1
+rm $f2

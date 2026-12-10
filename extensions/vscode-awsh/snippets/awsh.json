@@ -1,0 +1,123 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:arg})",
+      "  $0",
+      "  return ${3:\"ok\"}",
+      "end"
+    ],
+    "description": "Define an AgentWinCLI script function"
+  },
+  "For Range": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i} in ${2:1}..${3:10}",
+      "  $0",
+      "end"
+    ],
+    "description": "For range loop"
+  },
+  "If Block": {
+    "prefix": "if",
+    "body": [
+      "if ${1:exists(\"file.txt\")}",
+      "  $0",
+      "end"
+    ],
+    "description": "If conditional block"
+  },
+  "Match Block": {
+    "prefix": "match",
+    "body": [
+      "match \\$${1:env}",
+      "  case \"${2:prod}\"",
+      "    $0",
+      "  default",
+      "    echo \"default\"",
+      "end"
+    ],
+    "description": "Match/case switch block"
+  },
+  "Try Catch": {
+    "prefix": "try",
+    "body": [
+      "try",
+      "  $1",
+      "catch err",
+      "  echo \"Error: \\$err\"",
+      "end"
+    ],
+    "description": "Try/catch error handling block"
+  },
+  "FireDAC Query": {
+    "prefix": "dbq",
+    "body": [
+      "db query \"${1:SELECT * FROM table LIMIT 20}\" --sqlite=${2:app.db} --json"
+    ],
+    "description": "Run FireDAC SQL query"
+  },
+  "VCL Form": {
+    "prefix": "uiform",
+    "body": [
+      "let raw = \\$(ui form --title=\"${1:Settings}\" --fields=\"${2:name:text:App,env:choice:dev|prod,enabled:check:true}\" --json)"
+    ],
+    "description": "Show modern VCL declarative form"
+  },
+  "VCL Toast": {
+    "prefix": "uitoast",
+    "body": [
+      "ui toast \"${1:Title}\" \"${2:Message}\" --type=${3|info,success,warn,error|} --position=${4|bottom-right,top-right,bottom-left,top-left|} --duration=${5:3000}"
+    ],
+    "description": "Show animated desktop toast"
+  },
+  "VCL Desktop Studio": {
+    "prefix": "uistudio",
+    "body": [
+      "ui studio --title=\"${1:AgentWinCLI Desktop Studio}\""
+    ],
+    "description": "Launch Modern Win11 Desktop Studio"
+  },
+  "VCL Filterable JSON Table": {
+    "prefix": "uitable",
+    "body": [
+      "${1:ps} --json | ui table --title=\"${2:Data Table}\""
+    ],
+    "description": "Pipe JSON into a filterable Modern Win11 data table"
+  },
+  "VCL Image Preview": {
+    "prefix": "uipreview",
+    "body": [
+      "ui preview \"${1:screenshot.png}\" --title=\"${2:Image Preview}\""
+    ],
+    "description": "Open Modern Win11 image preview window"
+  },
+  "VCL Live Log Viewer": {
+    "prefix": "uilog",
+    "body": [
+      "ui log \"${1:app.log}\" --interval=${2:500} --title=\"${3:Live Log}\""
+    ],
+    "description": "Open live tailing log viewer"
+  },
+  "VCL Status Card": {
+    "prefix": "uicard",
+    "body": [
+      "ui card --title=\"${1:Status}\" --subtitle=\"${2:Details}\" --badge=\"${3:OK}\" --type=${4|info,success,warn,error|} --body=\"${5:All checks passed.}\""
+    ],
+    "description": "Show Modern Win11 Fluent status card"
+  },
+  "VCL Tabbed Viewer": {
+    "prefix": "uitabs",
+    "body": [
+      "ui tabs --title=\"${1:Inspector}\" --tabs=\"${2:Tab 1:Content 1|Tab 2:Content 2}\""
+    ],
+    "description": "Show Modern Win11 multi-tab content viewer"
+  },
+  "MCP Auto-Install": {
+    "prefix": "mcpinstall",
+    "body": [
+      "mcp install --json"
+    ],
+    "description": "Auto-detect AI agents and install AgentWinCLI MCP server"
+  }
+}

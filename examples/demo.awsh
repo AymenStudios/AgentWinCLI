@@ -1,0 +1,54 @@
+# AgentWinCLI (.awsh) Scripting Language Demo
+# Run with: AgentWinCLI.exe -f examples\demo.awsh Aymen
+
+let user = $1
+if $user == ""
+  let user = "Developer"
+end
+
+let count = 3
+let total = $count * 10 + 5
+echo "Welcome, $user! Computed total = $total"
+
+# Functions
+fn banner(title)
+  let up = upper($title)
+  echo "=== $up ==="
+end
+
+banner "range loop"
+for i in 1..$count
+  echo "  Step $i of $count"
+end
+
+banner "list loop"
+for target in Win64,Win32
+  echo "  Target platform: $target"
+end
+
+banner "while loop"
+let n = 1
+while $n <= 3
+  echo "  while n = $n"
+  let n = $n + 1
+end
+
+banner "workspace check"
+if exists("AgentWinCLI.dpr")
+  let units = $(find *.pas src)
+  echo "Found Delphi project! Units:"
+  for u in $units
+    echo "  - $u"
+  end
+else
+  echo "Run this script from the AgentWinCLI root directory."
+end
+
+banner "error handling"
+try
+  cat this_file_does_not_exist.txt
+catch err
+  echo "Caught safely: $err"
+end
+
+echo "Demo finished cleanly!"

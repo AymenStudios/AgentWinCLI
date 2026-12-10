@@ -1,0 +1,16 @@
+# 06_vcl_ui_wizard.awsh — Interactive VCL Desktop UI Workflow
+# Run: awcli -f examples\06_vcl_ui_wizard.awsh
+
+let raw = $(ui form --title="Project Setup Wizard" --fields="project:text:MyApp,lang:choice:TypeScript|Python|Go|Rust|C#|Delphi,port:number:8080,initGit:check:true" --json)
+
+if $? != 0
+  echo "Wizard cancelled by user."
+  exit
+end
+
+let projName = json_get($raw, "data.project")
+let lang = json_get($raw, "data.lang")
+let port = json_get($raw, "data.port")
+
+echo "Configured: $projName ($lang) on port $port"
+ui toast "AgentWinCLI Wizard" "Configured $projName ($lang) on port $port!" --duration=3000

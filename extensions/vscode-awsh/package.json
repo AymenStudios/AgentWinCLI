@@ -1,0 +1,219 @@
+{
+  "name": "awsh-lang",
+  "displayName": "AgentWinCLI (.awsh) Language & Tools",
+  "description": "Full VS Code support for AgentWinCLI (.awsh): Run & Debug (F5, breakpoints, stepping, live variables, Debug Console), syntax highlighting, IntelliSense, hover docs, symbol outline, live block linter, Desktop Studio launcher, and MCP auto-installer. By Aymen Abdelouahab (Atlasco Polytechnology).",
+  "version": "1.2.0",
+  "publisher": "atlasco",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers",
+    "Snippets",
+    "Linters",
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:awsh",
+    "onDebugInitialConfigurations",
+    "onDebugResolve:awsh",
+    "onCommand:awcli.runScript",
+    "onCommand:awcli.debugScript",
+    "onCommand:awcli.openShell",
+    "onCommand:awcli.openStudio",
+    "onCommand:awcli.installMcp",
+    "onCommand:awcli.checkMcp"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "awsh",
+        "aliases": ["AgentWinCLI Script", "awsh"],
+        "extensions": [".awsh"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "awsh",
+        "scopeName": "source.awsh",
+        "path": "./syntaxes/awsh.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "awsh",
+        "path": "./snippets/awsh.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "awsh"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "awsh",
+        "label": "AgentWinCLI (.awsh) Script",
+        "languages": ["awsh"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Absolute path to the .awsh script file.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Positional script arguments ($1, $2, ...).",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory for script execution.",
+                "default": "${workspaceFolder}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Automatically pause on the first executable line.",
+                "default": true
+              },
+              "executablePath": {
+                "type": "string",
+                "description": "Optional override path to awcli.exe / AgentWinCLI.exe."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "awsh",
+            "request": "launch",
+            "name": "Debug Current .awsh Script",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}",
+            "stopOnEntry": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "AgentWinCLI: Launch & Debug .awsh Script",
+            "description": "Launch and step-debug an AgentWinCLI (.awsh) script",
+            "body": {
+              "type": "awsh",
+              "request": "launch",
+              "name": "${1:Debug .awsh Script}",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${workspaceFolder}\"",
+              "args": [],
+              "stopOnEntry": true
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "awcli.runScript",
+        "title": "Run .awsh Script",
+        "category": "AgentWinCLI",
+        "icon": "$(play)"
+      },
+      {
+        "command": "awcli.debugScript",
+        "title": "Debug .awsh Script",
+        "category": "AgentWinCLI",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "awcli.openShell",
+        "title": "Open AgentWinCLI Shell",
+        "category": "AgentWinCLI",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "awcli.openStudio",
+        "title": "Launch Desktop Studio (ui studio)",
+        "category": "AgentWinCLI",
+        "icon": "$(window)"
+      },
+      {
+        "command": "awcli.installMcp",
+        "title": "Auto-Install MCP for Detected AI Agents",
+        "category": "AgentWinCLI",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "awcli.checkMcp",
+        "title": "Check MCP AI Agent Status",
+        "category": "AgentWinCLI",
+        "icon": "$(checklist)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "when": "resourceLangId == awsh",
+          "command": "awcli.runScript",
+          "group": "navigation@1"
+        },
+        {
+          "when": "resourceLangId == awsh",
+          "command": "awcli.debugScript",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "when": "resourceLangId == awsh",
+          "command": "awcli.runScript",
+          "group": "navigation@1"
+        },
+        {
+          "when": "resourceLangId == awsh",
+          "command": "awcli.debugScript",
+          "group": "navigation@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "when": "resourceExtname == .awsh",
+          "command": "awcli.runScript",
+          "group": "navigation@1"
+        },
+        {
+          "when": "resourceExtname == .awsh",
+          "command": "awcli.debugScript",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "awcli.runScript",
+        "key": "ctrl+alt+r",
+        "when": "editorLangId == awsh"
+      }
+    ],
+    "configuration": {
+      "title": "AgentWinCLI (awcli)",
+      "properties": {
+        "awcli.executablePath": {
+          "type": "string",
+          "default": "awcli",
+          "description": "Path to awcli.exe / AgentWinCLI.exe (defaults to 'awcli' on PATH)."
+        },
+        "awcli.enableDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable live block-balance diagnostics (if/for/while/fn/match/try vs end) in .awsh files."
+        }
+      }
+    }
+  }
+}

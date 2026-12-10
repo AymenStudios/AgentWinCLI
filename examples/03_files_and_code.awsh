@@ -1,0 +1,18 @@
+# 03_files_and_code.awsh — Language-agnostic workspace analysis, docs, and audit
+# Run: awcli -f examples\03_files_and_code.awsh
+
+import "examples\helpers.awsh"
+
+header "Workspace Stack & Summary"
+project .
+
+header "Lines of Code"
+loc src
+
+header "Security & Quality Audit"
+audit src
+
+header "JSON Query Demo"
+let sample = '{"app":"AgentWinCLI","version":"1.0.0","features":["shell","firedac","mcp","vcl"]}'
+let firstFeat = json_get($sample, "features[0]")
+log_ok "First feature from JSON: $firstFeat"

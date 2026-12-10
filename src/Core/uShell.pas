@@ -1,0 +1,652 @@
+unit uShell;
+
+interface
+
+uses
+  System.SysUtils, System.Classes, uTypes, uParser;
+
+type
+  TExternalProcResult = record
+    ExitCode: Integer;
+    StdOut: string;
+    StdErr: string;
+    TimedOut: Boolean;
+    ErrorMessage: string;
+  end;
+
+  TShellEngine = class
+  private
+    class function ExpandAlias(Ctx: TExecContext; const Args: TArray<string>): TArray<string>;
+    class function StripGlobalFlags(Ctx: TExecContext; const Args: TArray<string>;
+      out LocalFormat: TOutputFormat; out LocalNoColor: Boolean): TArray<string>;
+    class function QuoteWinArg(const Arg: string): string;
+    class function ResolveExecutable(Ctx: TExecContext; const Name: string): string;
+  public
+    class function RunExternal(Ctx: TExecContext; const ExeName: string;
+      const Args: TArray<string>; const StdinData: string = '';
+      TimeoutMs: Cardinal = 120000; MergeStderr: Boolean = False): TExternalProcResult;
+    class function ExecuteSingle(Ctx: TExecContext; const Cmd: TSimpleCommand;
+      const StdinData: string; HasStdin: Boolean; out LocalFormat: TOutputFormat): TCommandResult;
+    class function ExecutePipeline(Ctx: TExecContext; const Pipe: TPipeline;
+      out EffectiveFormat: TOutputFormat): TCommandResult;
+    class function ExecuteLine(Ctx: TExecContext; const Line: string;
+      RenderOutput: Boolean = True): TCommandResult;
+    class function ExecuteScript(Ctx: TExecContext; const ScriptPath: string): TCommandResult;
+    class procedure RunRepl(Ctx: TExecContext);
+  end;
+
+implementation
+
+uses
+  Winapi.Windows, System.IOUtils, System.Generics.Collections, System.JSON,
+  System.StrUtils, uConsole, uScript;
+
+class function TShellEngine.ExpandAlias(Ctx: TExecContext;
+  const Args: TArray<string>): TArray<string>;
+var
+  Expansion: string;
+  AliasPipelines: TArray<TPipeline>;
+  NewArgs: TList<string>;
+  I: Integer;
+begin
+  Result := Args;
+  if Length(Args) = 0 then
+    Exit;
+  if not Ctx.Aliases.TryGetValue(Args[0], Expansion) then
+    Exit;
+
+  AliasPipelines := TShellParser.ParseLine(Expansion, Ctx);
+  if (Length(AliasPipelines) = 0) or (Length(AliasPipelines[0].Stages) = 0) then
+    Exit;
+
+  NewArgs := TList<string>.Create;
+  try
+    NewArgs.AddRange(AliasPipelines[0].Stages[0].Args);
+    for I := 1 to High(Args) do
+      NewArgs.Add(Args[I]);
+    Result := NewArgs.ToArray;
+  finally
+    NewArgs.Free;
+  end;
+end;
+
+class function TShellEngine.StripGlobalFlags(Ctx: TExecContext;
+  const Args: TArray<string>; out LocalFormat: TOutputFormat;
+  out LocalNoColor: Boolean): TArray<string>;
+var
+  OutList: TList<string>;
+  I: Integer;
+  Tok: string;
+begin
+  LocalFormat := Ctx.Format;
+  LocalNoColor := Ctx.NoColor;
+  OutList := TList<string>.Create;
+  try
+    I := 0;
+    while I < Length(Args) do
+    begin
+      Tok := Args[I];
+      if SameText(Tok, '--json') then
+        LocalFormat := ofJson
+      else if SameText(Tok, '--ndjson') then
+        LocalFormat := ofNdJson
+      else if SameText(Tok, '--plain') then
+        LocalFormat := ofPlain
+      else if SameText(Tok, '--table') then
+        LocalFormat := ofTable
+      else if SameText(Tok, '--no-color') then
+        LocalNoColor := True
+      else if Tok.StartsWith('--format=', True) then
+        LocalFormat := ParseOutputFormat(Copy(Tok, 10, MaxInt))
+      else if SameText(Tok, '--format') and (I + 1 < Length(Args)) then
+      begin
+        Inc(I);
+        LocalFormat := ParseOutputFormat(Args[I]);
+      end
+      else
+        OutList.Add(Tok);
+      Inc(I);
+    end;
+    Result := OutList.ToArray;
+  finally
+    OutList.Free;
+  end;
+end;
+
+class function TShellEngine.QuoteWinArg(const Arg: string): string;
+begin
+  if (Arg = '') or (Pos(' ', Arg) > 0) or (Pos(#9, Arg) > 0) or (Pos('"', Arg) > 0) then
+    Result := '"' + StringReplace(Arg, '"', '\"', [rfReplaceAll]) + '"'
+  else
+    Result := Arg;
+end;
+
+class function TShellEngine.ResolveExecutable(Ctx: TExecContext; const Name: string): string;
+const
+  Exts: array[0..3] of string = ('.exe', '.cmd', '.bat', '.com');
+var
+  Candidate, PathEnv, Dir, Ext: string;
+  PathDirs: TArray<string>;
+begin
+  Result := '';
+  if Name = '' then Exit;
+
+  // Direct or relative path
+  if (Pos('\', Name) > 0) or (Pos('/', Name) > 0) or (Pos(':', Name) > 0) then
+  begin
+    Candidate := Ctx.ResolvePath(Name);
+    if TFile.Exists(Candidate) then Exit(Candidate);
+    for Ext in Exts do
+      if TFile.Exists(Candidate + Ext) then
+        Exit(Candidate + Ext);
+    Exit;
+  end;
+
+  // Check current directory first
+  Candidate := TPath.Combine(Ctx.Cwd, Name);
+  if TFile.Exists(Candidate) then Exit(Candidate);
+  for Ext in Exts do
+    if TFile.Exists(Candidate + Ext) then
+      Exit(Candidate + Ext);
+
+  // Search PATH
+  PathEnv := Ctx.GetEnvVar('PATH');
+  PathDirs := PathEnv.Split([';']);
+  for Dir in PathDirs do
+  begin
+    if Trim(Dir) = '' then Continue;
+    Candidate := TPath.Combine(Trim(Dir), Name);
+    if TFile.Exists(Candidate) then Exit(Candidate);
+    for Ext in Exts do
+      if TFile.Exists(Candidate + Ext) then
+        Exit(Candidate + Ext);
+  end;
+end;
+
+class function TShellEngine.RunExternal(Ctx: TExecContext; const ExeName: string;
+  const Args: TArray<string>; const StdinData: string;
+  TimeoutMs: Cardinal; MergeStderr: Boolean): TExternalProcResult;
+var
+  SA: TSecurityAttributes;
+  HOutRead, HOutWrite: THandle;
+  HErrRead, HErrWrite: THandle;
+  HInRead, HInWrite: THandle;
+  SI: TStartupInfo;
+  PI: TProcessInformation;
+  ResolvedExe, CmdLine, Ext: string;
+  SB: TStringBuilder;
+  I: Integer;
+  ExitCode: DWORD;
+  WaitRes: DWORD;
+
+  procedure DrainPipe(PipeHandle: THandle; MS: TMemoryStream);
+  var
+    Buf: TBytes;
+    Avail, BytesRead: DWORD;
+  begin
+    SetLength(Buf, 8192);
+    while PeekNamedPipe(PipeHandle, nil, 0, nil, @Avail, nil) and (Avail > 0) do
+    begin
+      if not ReadFile(PipeHandle, Buf[0], Length(Buf), BytesRead, nil) or (BytesRead = 0) then
+        Break;
+      MS.WriteBuffer(Buf[0], BytesRead);
+    end;
+  end;
+
+begin
+  Result := Default(TExternalProcResult);
+  Result.ExitCode := -1;
+
+  ResolvedExe := ResolveExecutable(Ctx, ExeName);
+  if ResolvedExe = '' then
+  begin
+    Result.ErrorMessage := Format('Command or executable not found: "%s"', [ExeName]);
+    Result.ExitCode := 127;
+    Exit;
+  end;
+
+  Ext := LowerCase(ExtractFileExt(ResolvedExe));
+  SB := TStringBuilder.Create;
+  try
+    if (Ext = '.bat') or (Ext = '.cmd') then
+    begin
+      SB.Append('cmd.exe /c ');
+      SB.Append(QuoteWinArg(ResolvedExe));
+    end
+    else
+      SB.Append(QuoteWinArg(ResolvedExe));
+
+    for I := 0 to High(Args) do
+    begin
+      SB.Append(' ');
+      SB.Append(QuoteWinArg(Args[I]));
+    end;
+    CmdLine := SB.ToString;
+  finally
+    SB.Free;
+  end;
+
+  UniqueString(CmdLine);
+
+  ZeroMemory(@SA, SizeOf(SA));
+  SA.nLength := SizeOf(SA);
+  SA.bInheritHandle := True;
+
+  HOutRead := 0; HOutWrite := 0;
+  HErrRead := 0; HErrWrite := 0;
+  HInRead := 0; HInWrite := 0;
+
+  if not CreatePipe(HOutRead, HOutWrite, @SA, 0) then
+  begin
+    Result.ErrorMessage := 'Failed to create stdout pipe';
+    Exit;
+  end;
+  SetHandleInformation(HOutRead, HANDLE_FLAG_INHERIT, 0);
+
+  if not CreatePipe(HErrRead, HErrWrite, @SA, 0) then
+  begin
+    CloseHandle(HOutRead); CloseHandle(HOutWrite);
+    Result.ErrorMessage := 'Failed to create stderr pipe';
+    Exit;
+  end;
+  SetHandleInformation(HErrRead, HANDLE_FLAG_INHERIT, 0);
+
+  if not CreatePipe(HInRead, HInWrite, @SA, 0) then
+  begin
+    CloseHandle(HOutRead); CloseHandle(HOutWrite);
+    CloseHandle(HErrRead); CloseHandle(HErrWrite);
+    Result.ErrorMessage := 'Failed to create stdin pipe';
+    Exit;
+  end;
+  SetHandleInformation(HInWrite, HANDLE_FLAG_INHERIT, 0);
+
+  var OutMS := TMemoryStream.Create;
+  var ErrMS := TMemoryStream.Create;
+  try
+    ZeroMemory(@SI, SizeOf(SI));
+    SI.cb := SizeOf(SI);
+    SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
+    SI.wShowWindow := SW_HIDE;
+    SI.hStdInput := HInRead;
+    SI.hStdOutput := HOutWrite;
+    if MergeStderr then
+      SI.hStdError := HOutWrite
+    else
+      SI.hStdError := HErrWrite;
+
+    ZeroMemory(@PI, SizeOf(PI));
+    if not CreateProcess(nil, PChar(CmdLine), nil, nil, True,
+      CREATE_NO_WINDOW, nil, PChar(Ctx.Cwd), SI, PI) then
+    begin
+      Result.ErrorMessage := Format('Failed to launch "%s": %s',
+        [ExeName, SysErrorMessage(GetLastError)]);
+      Exit;
+    end;
+
+    // Close child-side ends in parent
+    CloseHandle(HOutWrite); HOutWrite := 0;
+    CloseHandle(HErrWrite); HErrWrite := 0;
+    CloseHandle(HInRead);   HInRead := 0;
+
+    // Write stdin if provided, then close stdin so child sees EOF
+    if StdinData <> '' then
+    begin
+      var InBytes := TEncoding.UTF8.GetBytes(StdinData);
+      var Written: DWORD := 0;
+      WriteFile(HInWrite, InBytes[0], Length(InBytes), Written, nil);
+    end;
+    CloseHandle(HInWrite); HInWrite := 0;
+
+    // Poll & drain pipes to prevent deadlock
+    var StartTick := GetTickCount64;
+    while True do
+    begin
+      DrainPipe(HOutRead, OutMS);
+      DrainPipe(HErrRead, ErrMS);
+      WaitRes := WaitForSingleObject(PI.hProcess, 25);
+      if WaitRes = WAIT_OBJECT_0 then
+        Break;
+      if (TimeoutMs > 0) and (GetTickCount64 - StartTick >= TimeoutMs) then
+      begin
+        TerminateProcess(PI.hProcess, 124);
+        Result.TimedOut := True;
+        Break;
+      end;
+    end;
+
+    // Final drain
+    DrainPipe(HOutRead, OutMS);
+    DrainPipe(HErrRead, ErrMS);
+
+    if GetExitCodeProcess(PI.hProcess, ExitCode) then
+      Result.ExitCode := Integer(ExitCode)
+    else
+      Result.ExitCode := 1;
+
+    CloseHandle(PI.hProcess);
+    CloseHandle(PI.hThread);
+
+    if OutMS.Size > 0 then
+    begin
+      var B: TBytes;
+      SetLength(B, OutMS.Size);
+      OutMS.Position := 0;
+      OutMS.ReadBuffer(B[0], OutMS.Size);
+      Result.StdOut := TEncoding.UTF8.GetString(B);
+    end;
+    if ErrMS.Size > 0 then
+    begin
+      var B: TBytes;
+      SetLength(B, ErrMS.Size);
+      ErrMS.Position := 0;
+      ErrMS.ReadBuffer(B[0], ErrMS.Size);
+      Result.StdErr := TEncoding.UTF8.GetString(B);
+    end;
+    if Result.TimedOut then
+    begin
+      Result.ExitCode := 124;
+      Result.ErrorMessage := Format('Process timed out after %d ms', [TimeoutMs]);
+    end;
+  finally
+    if HOutRead <> 0 then CloseHandle(HOutRead);
+    if HOutWrite <> 0 then CloseHandle(HOutWrite);
+    if HErrRead <> 0 then CloseHandle(HErrRead);
+    if HErrWrite <> 0 then CloseHandle(HErrWrite);
+    if HInRead <> 0 then CloseHandle(HInRead);
+    if HInWrite <> 0 then CloseHandle(HInWrite);
+    OutMS.Free;
+    ErrMS.Free;
+  end;
+end;
+
+class function TShellEngine.ExecuteSingle(Ctx: TExecContext;
+  const Cmd: TSimpleCommand; const StdinData: string; HasStdin: Boolean;
+  out LocalFormat: TOutputFormat): TCommandResult;
+var
+  ExpandedArgs, CleanArgs, SubArgs: TArray<string>;
+  LocalNoColor: Boolean;
+  CmdName: string;
+  RegCmd: TRegisteredCommand;
+  Parsed: TParsedArgs;
+  OldNoColor: Boolean;
+  OldFormat: TOutputFormat;
+  EffectiveStdin: string;
+  EffectiveHasStdin: Boolean;
+  ExtRes: TExternalProcResult;
+  JObj: TJSONObject;
+begin
+  LocalFormat := Ctx.Format;
+  if Length(Cmd.Args) = 0 then
+    Exit(TCommandResult.Ok(''));
+
+  ExpandedArgs := ExpandAlias(Ctx, Cmd.Args);
+  CleanArgs := StripGlobalFlags(Ctx, ExpandedArgs, LocalFormat, LocalNoColor);
+  if Length(CleanArgs) = 0 then
+    Exit(TCommandResult.Ok(''));
+
+  CmdName := CleanArgs[0];
+  SetLength(SubArgs, Length(CleanArgs) - 1);
+  if Length(SubArgs) > 0 then
+    TArray.Copy<string>(CleanArgs, SubArgs, 1, 0, Length(SubArgs));
+
+  // Input redirection
+  EffectiveStdin := StdinData;
+  EffectiveHasStdin := HasStdin;
+  if Cmd.RedirectIn <> '' then
+  begin
+    var InPath := Ctx.ResolvePath(Cmd.RedirectIn);
+    if not TFile.Exists(InPath) then
+      Exit(TCommandResult.Fail('Input file not found: ' + InPath));
+    EffectiveStdin := TFile.ReadAllText(InPath, TEncoding.UTF8);
+    EffectiveHasStdin := True;
+  end;
+
+  // Built-in registered command?
+  RegCmd := TCommandRegistry.Instance.Find(CmdName);
+  if RegCmd <> nil then
+  begin
+    Parsed := TParsedArgs.Create(SubArgs);
+    OldFormat := Ctx.Format;
+    OldNoColor := Ctx.NoColor;
+    try
+      Ctx.Format := LocalFormat;
+      Ctx.NoColor := LocalNoColor;
+      Ctx.StdinText := EffectiveStdin;
+      Ctx.HasStdin := EffectiveHasStdin;
+
+      if Parsed.HasFlag('help', 'h') and not SameText(CmdName, 'help') then
+      begin
+        var HelpText := Format('%s — %s' + sLineBreak + 'Usage: %s',
+          [RegCmd.Meta.Name, RegCmd.Meta.Summary, RegCmd.Meta.Usage]);
+        if Length(RegCmd.Meta.Examples) > 0 then
+        begin
+          HelpText := HelpText + sLineBreak + 'Examples:' + sLineBreak + '  ' +
+            string.Join(sLineBreak + '  ', RegCmd.Meta.Examples);
+        end;
+        Exit(TCommandResult.Ok(HelpText,
+          TCommandRegistry.Instance.BuildSchemaJson(RegCmd.Meta.Name)));
+      end;
+
+      try
+        Result := RegCmd.Handler(Ctx, Parsed);
+      except
+        on E: Exception do
+          Result := TCommandResult.Fail(E.Message);
+      end;
+    finally
+      Ctx.Format := OldFormat;
+      Ctx.NoColor := OldNoColor;
+      Ctx.StdinText := '';
+      Ctx.HasStdin := False;
+      Parsed.Free;
+    end;
+    Exit;
+  end;
+
+  // External Windows process
+  ExtRes := RunExternal(Ctx, CmdName, SubArgs, EffectiveStdin, 120000, Cmd.MergeStderr);
+  JObj := TJSONObject.Create;
+  JObj.AddPair('command', CmdName);
+  JObj.AddPair('exitCode', TJSONNumber.Create(ExtRes.ExitCode));
+  JObj.AddPair('stdout', ExtRes.StdOut);
+  JObj.AddPair('stderr', ExtRes.StdErr);
+  JObj.AddPair('timedOut', TJSONBool.Create(ExtRes.TimedOut));
+
+  if ExtRes.ErrorMessage <> '' then
+    Result := TCommandResult.Fail(ExtRes.ErrorMessage, ExtRes.ExitCode, JObj)
+  else if ExtRes.ExitCode <> 0 then
+  begin
+    var ErrMsg := Trim(ExtRes.StdErr);
+    if ErrMsg = '' then
+      ErrMsg := Trim(ExtRes.StdOut);
+    if ErrMsg = '' then
+      ErrMsg := Format('Process exited with code %d', [ExtRes.ExitCode]);
+    Result := TCommandResult.Fail(ErrMsg, ExtRes.ExitCode, JObj);
+  end
+  else
+  begin
+    var Combined := ExtRes.StdOut;
+    if (ExtRes.StdErr <> '') and not Cmd.MergeStderr then
+      Combined := Combined + ExtRes.StdErr;
+    Result := TCommandResult.Ok(Combined, JObj);
+  end;
+end;
+
+class function TShellEngine.ExecutePipeline(Ctx: TExecContext;
+  const Pipe: TPipeline; out EffectiveFormat: TOutputFormat): TCommandResult;
+var
+  I: Integer;
+  StageIn: string;
+  HasIn: Boolean;
+  StageFmt: TOutputFormat;
+  StageRes: TCommandResult;
+begin
+  Result := TCommandResult.Ok('');
+  EffectiveFormat := Ctx.Format;
+  StageIn := Ctx.StdinText;
+  HasIn := Ctx.HasStdin;
+
+  for I := 0 to High(Pipe.Stages) do
+  begin
+    StageRes := ExecuteSingle(Ctx, Pipe.Stages[I], StageIn, HasIn, StageFmt);
+    EffectiveFormat := StageFmt;
+
+    // Output redirection on this stage
+    if Pipe.Stages[I].RedirectOut <> '' then
+    begin
+      var OutPath := Ctx.ResolvePath(Pipe.Stages[I].RedirectOut);
+      var OutText := TConsoleHelper.RenderResult(StageRes, StageFmt, True, True);
+      if Pipe.Stages[I].RedirectAppend then
+        TFile.AppendAllText(OutPath, OutText, TEncoding.UTF8)
+      else
+        TFile.WriteAllText(OutPath, OutText, TEncoding.UTF8);
+      StageRes.TextOutput := '';
+    end;
+
+    if I < High(Pipe.Stages) then
+    begin
+      // Feed rendered text into next stage's stdin
+      StageIn := TConsoleHelper.RenderResult(StageRes, StageFmt, True, False);
+      HasIn := True;
+      StageRes.FreeData;
+    end
+    else
+      Result := StageRes;
+  end;
+end;
+
+class function TShellEngine.ExecuteLine(Ctx: TExecContext; const Line: string;
+  RenderOutput: Boolean): TCommandResult;
+var
+  Pipelines: TArray<TPipeline>;
+  I: Integer;
+  ShouldRun: Boolean;
+  PipeRes: TCommandResult;
+  OutText: string;
+begin
+  Result := TCommandResult.Ok('');
+  if Trim(Line) = '' then
+    Exit;
+
+  Ctx.History.Add(Line);
+  Pipelines := TShellParser.ParseLine(Line, Ctx);
+  if Length(Pipelines) = 0 then
+    Exit;
+
+  for I := 0 to High(Pipelines) do
+  begin
+    case Pipelines[I].ChainOp of
+      coNone, coAlways: ShouldRun := True;
+      coAnd: ShouldRun := (Ctx.LastExitCode = 0);
+      coOr:  ShouldRun := (Ctx.LastExitCode <> 0);
+    else
+      ShouldRun := True;
+    end;
+
+    if not ShouldRun then
+      Continue;
+
+    Result.FreeData;
+    var PipeFmt: TOutputFormat;
+    PipeRes := ExecutePipeline(Ctx, Pipelines[I], PipeFmt);
+    Ctx.LastExitCode := PipeRes.ExitCode;
+    Result := PipeRes;
+
+    if RenderOutput and not Ctx.Quiet then
+    begin
+      OutText := TConsoleHelper.RenderResult(Result, PipeFmt, Ctx.NoColor, True);
+      if OutText <> '' then
+      begin
+        if not Result.Success and (PipeFmt <> ofJson) and (PipeFmt <> ofNdJson) then
+          TConsoleHelper.WriteErrLn(OutText)
+        else
+        begin
+          if OutText.EndsWith(#10) then
+            TConsoleHelper.WriteOut(OutText)
+          else
+            TConsoleHelper.WriteOutLn(OutText);
+        end;
+      end;
+    end;
+
+    if Ctx.ShouldExit then
+      Break;
+  end;
+end;
+
+class function TShellEngine.ExecuteScript(Ctx: TExecContext;
+  const ScriptPath: string): TCommandResult;
+begin
+  Result := TScriptEngine.RunFile(Ctx, ScriptPath, nil, True);
+end;
+
+class procedure TShellEngine.RunRepl(Ctx: TExecContext);
+var
+  Line: string;
+  Prompt: string;
+  Res: TCommandResult;
+  BlockBuf: TStringList;
+  BlockDepth: Integer;
+begin
+  Ctx.Interactive := True;
+  TConsoleHelper.WriteOutLn(
+    TConsoleHelper.Colorize(Format('%s v%s', [APP_NAME, APP_VERSION]), ANSI_BOLD + ANSI_CYAN, Ctx.NoColor) +
+    ' — Universal Windows Shell, Scripting, DB & AI Agent Platform');
+  TConsoleHelper.WriteOutLn(
+    TConsoleHelper.Colorize(Format('By %s (%s) | Type "help" for commands or "exit" to quit.',
+      [APP_AUTHOR, APP_COMPANY]), ANSI_GRAY, Ctx.NoColor));
+  TConsoleHelper.WriteOutLn;
+
+  BlockBuf := TStringList.Create;
+  try
+    BlockDepth := 0;
+    while not Ctx.ShouldExit do
+    begin
+      if BlockDepth = 0 then
+        Prompt :=
+          TConsoleHelper.Colorize('awcli', ANSI_BOLD + ANSI_GREEN, Ctx.NoColor) + ' ' +
+          TConsoleHelper.Colorize(Ctx.Cwd, ANSI_CYAN, Ctx.NoColor) +
+          TConsoleHelper.Colorize(' > ', ANSI_BOLD + ANSI_YELLOW, Ctx.NoColor)
+      else
+        Prompt := TConsoleHelper.Colorize('... > ', ANSI_BOLD + ANSI_YELLOW, Ctx.NoColor);
+      TConsoleHelper.WriteOut(Prompt);
+
+      if Eof(Input) then
+        Break;
+      ReadLn(Line);
+      Line := Trim(Line);
+      if (Line = '') and (BlockDepth = 0) then
+        Continue;
+
+      if TScriptEngine.IsBlockOpener(Line) then
+      begin
+        Inc(BlockDepth);
+        BlockBuf.Add(Line);
+        Continue;
+      end;
+
+      if BlockDepth > 0 then
+      begin
+        BlockBuf.Add(Line);
+        if TScriptEngine.IsBlockCloser(Line) then
+        begin
+          Dec(BlockDepth);
+          if BlockDepth = 0 then
+          begin
+            Res := TScriptEngine.RunSource(Ctx, BlockBuf.Text, nil, True);
+            Res.FreeData;
+            BlockBuf.Clear;
+          end;
+        end;
+        Continue;
+      end;
+
+      Res := TScriptEngine.RunSource(Ctx, Line, nil, True);
+      Res.FreeData;
+    end;
+  finally
+    BlockBuf.Free;
+  end;
+end;
+
+end.

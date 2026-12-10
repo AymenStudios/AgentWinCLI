@@ -1,0 +1,32 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "awsh",
+      "request": "launch",
+      "name": "Debug Current .awsh Script",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "stopOnEntry": true,
+      "executablePath": "${workspaceFolder}\\build\\Win64\\Release\\AgentWinCLI.exe"
+    },
+    {
+      "type": "awsh",
+      "request": "launch",
+      "name": "Run UI Toolkit Showcase (.awsh)",
+      "program": "${workspaceFolder}\\examples\\ui_demo_showcase.awsh",
+      "cwd": "${workspaceFolder}",
+      "stopOnEntry": false,
+      "executablePath": "${workspaceFolder}\\build\\Win64\\Release\\AgentWinCLI.exe"
+    },
+    {
+      "type": "awsh",
+      "request": "launch",
+      "name": "Debug 01_basics.awsh (Step-by-Step)",
+      "program": "${workspaceFolder}\\examples\\01_basics.awsh",
+      "cwd": "${workspaceFolder}",
+      "stopOnEntry": true,
+      "executablePath": "${workspaceFolder}\\build\\Win64\\Release\\AgentWinCLI.exe"
+    }
+  ]
+}

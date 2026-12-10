@@ -1,0 +1,37 @@
+# 02_loops_and_functions.awsh — Imports, functions, ranges, lists, and while loops
+# Run: awcli -f examples\02_loops_and_functions.awsh
+
+import "examples\helpers.awsh"
+
+header "Range Loop"
+for i in 1..4
+  log_ok "Iteration $i"
+end
+
+header "List Loop"
+for lang in TypeScript,Python,Go,Rust,C#,Delphi
+  echo "  Supported language: $lang"
+end
+
+header "While Loop with break & continue"
+let n = 0
+while $n < 10
+  inc n
+  if $n == 2
+    continue
+  end
+  if $n == 5
+    break
+  end
+  echo "  n = $n"
+end
+
+header "User Functions with Return Values"
+fn square(x)
+  let r = $x * $x
+  return $r
+end
+
+let sq = square(9)
+assert $sq == 81 -- 9 squared must be 81
+log_ok "square(9) = $sq"

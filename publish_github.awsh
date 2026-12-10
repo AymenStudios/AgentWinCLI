@@ -1,0 +1,36 @@
+# publish_github.awsh — Publish AgentWinCLI to GitHub using git + gh
+# Run inside awcli: run publish_github.awsh [public|private]
+
+let vis = "public"
+if $# >= 1
+  let vis = $1
+end
+
+echo "=== Publishing AgentWinCLI to GitHub ($vis) ==="
+
+if !isdir(".git")
+  echo "[1/4] Initializing Git repository..."
+  git init -b main
+else
+  echo "[1/4] Git repository already initialized."
+end
+
+echo "[2/4] Staging files..."
+git add .
+
+echo "[3/4] Committing..."
+try
+  git commit -m "Initial release: AgentWinCLI v1.0.0"
+catch err
+  echo "      (Nothing new to commit or already committed)"
+end
+
+echo "[4/4] Creating/pushing GitHub repo via gh..."
+try
+  git remote get-url origin
+  git push -u origin main
+catch err
+  gh repo create AgentWinCLI --$vis --source=. --remote=origin --push
+end
+
+echo "=== Done! ==="

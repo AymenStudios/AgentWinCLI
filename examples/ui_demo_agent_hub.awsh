@@ -1,0 +1,38 @@
+# ui_demo_agent_hub.awsh — Interactive VCL GUI for the FireDAC AI Agent Brain DB
+# Run: awcli -f examples\ui_demo_agent_hub.awsh
+
+let action = $(ui pick --title="AI Agent Brain Hub" --items="Store New Memory,Add Task,View AI Context Pack,Inspect Brain Status (JSON)")
+if $? != 0
+  exit
+end
+
+match $action
+  case "Store New Memory"
+    let raw = $(ui form --title="Store AI Memory" --fields="key:text:project_rule,namespace:text:default,tags:text:coding,importance:number:8,content:text:Always verify builds with JSON output" --json)
+    if $? == 0
+      let k = json_get($raw, "data.key")
+      let ns = json_get($raw, "data.namespace")
+      let tg = json_get($raw, "data.tags")
+      let imp = json_get($raw, "data.importance")
+      let cnt = json_get($raw, "data.content")
+      mem put $k --content=$cnt --ns=$ns --tags=$tg --importance=$imp
+      ui toast "Memory Saved" "Stored [$ns:$k] (importance $imp)" --duration=2500
+    end
+
+  case "Add Task"
+    let raw = $(ui form --title="New Agent Task" --fields="title:text:Implement feature X,project:text:default,priority:choice:high|med|low,notes:text:" --json)
+    if $? == 0
+      let t = json_get($raw, "data.title")
+      let p = json_get($raw, "data.project")
+      let pr = json_get($raw, "data.priority")
+      let n = json_get($raw, "data.notes")
+      task add $t --project=$p --priority=$pr --notes=$n
+      ui toast "Task Added" "Added [$pr] $t" --duration=2500
+    end
+
+  case "View AI Context Pack"
+    agent context | ui view --title="AI Agent Context Pack"
+
+  default
+    agent status --json | ui json --title="AI Agent Brain Status"
+end

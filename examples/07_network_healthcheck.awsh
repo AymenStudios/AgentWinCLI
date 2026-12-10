@@ -1,0 +1,19 @@
+# 07_network_healthcheck.awsh — DNS & TCP latency health monitor with try/catch
+# Run: awcli -f examples\07_network_healthcheck.awsh
+
+import "examples\helpers.awsh"
+
+header "Local IP & Listening Ports"
+net ip
+
+header "Service Connectivity Checks"
+for target in google.com:443,github.com:443,127.0.0.1:5432
+  let parts = replace($target, ":", " ")
+  try
+    net tcping $parts --timeout=1500
+  catch err
+    log_warn "Unreachable: $target ($err)"
+  end
+end
+
+log_ok "Health check finished."

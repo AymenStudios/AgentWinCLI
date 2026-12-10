@@ -1,0 +1,49 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build AgentWinCLI (Win64 Release)",
+      "type": "shell",
+      "command": "build.bat",
+      "args": ["Win64", "Release"],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build AgentWinCLI (Win32 Release)",
+      "type": "shell",
+      "command": "build.bat",
+      "args": ["Win32", "Release"],
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Inno Setup Installer",
+      "type": "shell",
+      "command": "installer\\build_installer.bat",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Launch AgentWinCLI Desktop Studio",
+      "type": "shell",
+      "command": "${workspaceFolder}\\build\\Win64\\Release\\AgentWinCLI.exe",
+      "args": ["ui", "studio"],
+      "problemMatcher": []
+    },
+    {
+      "label": "MCP Auto-Install for Detected AI Agents",
+      "type": "shell",
+      "command": "${workspaceFolder}\\build\\Win64\\Release\\AgentWinCLI.exe",
+      "args": ["mcp", "install"],
+      "problemMatcher": []
+    }
+  ]
+}

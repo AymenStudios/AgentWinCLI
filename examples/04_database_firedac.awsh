@@ -1,0 +1,30 @@
+# 04_database_firedac.awsh — End-to-end FireDAC SQLite workflow
+# Run: awcli -f examples\04_database_firedac.awsh
+
+import "examples\helpers.awsh"
+
+let dbFile = "examples\_demo_temp.db"
+if exists($dbFile)
+  rm $dbFile
+end
+
+header "Create Schema"
+db exec "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL, stock INTEGER)" --sqlite=$dbFile
+db exec "INSERT INTO products (name, price, stock) VALUES ('Mechanical Keyboard', 129.99, 15), ('USB-C Hub', 49.50, 40), ('4K Monitor', 399.00, 8)" --sqlite=$dbFile
+
+header "Inspect Tables & Schema"
+db tables --sqlite=$dbFile
+db describe products --sqlite=$dbFile
+
+header "Query Data"
+db query "SELECT name, price, stock FROM products WHERE stock > 10 ORDER BY price DESC" --sqlite=$dbFile
+
+header "Database Stats & Export"
+db stats --sqlite=$dbFile
+db export "SELECT * FROM products" --sqlite=$dbFile --out=examples\_products.csv
+log_ok "Exported CSV to examples\_products.csv"
+
+# Clean up temporary demo files
+rm $dbFile
+rm examples\_products.csv
+log_ok "Cleaned up temp DB and CSV"

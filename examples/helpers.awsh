@@ -1,0 +1,18 @@
+# Reusable helper library for .awsh scripts
+# Usage: import "examples\helpers.awsh"
+
+fn header(title)
+  let up = upper($title)
+  echo ""
+  echo "=========================================="
+  echo "  $up"
+  echo "=========================================="
+end
+
+fn log_ok(msg)
+  echo "[OK]   $(date()) — $msg"
+end
+
+fn log_warn(msg)
+  echo "[WARN] $(date()) — $msg"
+end

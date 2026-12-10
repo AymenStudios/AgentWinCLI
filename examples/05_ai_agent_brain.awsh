@@ -1,0 +1,31 @@
+# 05_ai_agent_brain.awsh — Persistent FireDAC AI Memory, Tasks, KB, and Context Pack
+# Run: awcli -f examples\05_ai_agent_brain.awsh
+
+import "examples\helpers.awsh"
+
+let AWCLI_BRAIN_DB = "examples\_demo_brain.db"
+if exists($AWCLI_BRAIN_DB)
+  rm $AWCLI_BRAIN_DB
+end
+
+header "Store Long-Term Memories"
+mem put coding_style "Prefer modular units, zero external deps, and JSON-first CLI output." --ns=demo --tags=style,arch --importance=9
+mem put deploy_target "Windows x64 via Inno Setup installer adding bin to PATH." --ns=demo --tags=deploy --importance=8
+
+header "Manage Persistent Tasks"
+task add "Verify MCP server tools/list" --project=demo --priority=high
+task add "Publish v1.0 installer" --project=demo --priority=med
+task done 1
+task list --project=demo
+
+header "Save Knowledge Base Entry"
+kb add architecture "Shell Pipeline" --body="uParser parses pipes/chains; uShell feeds stdout into Ctx.StdinText." --tags=core
+
+header "Log Episodic Event & Build LLM Context Pack"
+agent log milestone "Completed demo brain workflow" --session=demo
+agent status
+agent context --ns=demo --project=demo
+
+# Clean up demo brain DB
+rm $AWCLI_BRAIN_DB
+log_ok "Cleaned up demo brain DB"

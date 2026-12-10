@@ -1,0 +1,29 @@
+# 01_basics.awsh — Variables, expressions, match/case, if/elif/else, and assert
+# Run: awcli -f examples\01_basics.awsh prod
+
+let env = $1
+if $env == ""
+  let env = "dev"
+end
+
+let base = 10
+let total = ($base + 5) * 2
+inc total 3
+dec total 1
+echo "Computed total = $total (date=$(date()), uuid=$(uuid()))"
+
+assert $total == 32 -- Expected total to equal 32
+
+let greeting = upper("hello") + " " + trim("  world  ")
+echo "Greeting: $greeting (len=$(len($greeting)))"
+
+match $env
+  case "prod"
+    echo "Mode: PRODUCTION (strict checks enabled)"
+  case "staging"
+    echo "Mode: STAGING"
+  default
+    echo "Mode: DEVELOPMENT"
+end
+
+echo "All basic checks passed!"

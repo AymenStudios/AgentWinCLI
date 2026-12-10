@@ -1,0 +1,40 @@
+# ui_demo_db_explorer.awsh — Interactive Mini FireDAC SQLite GUI Explorer
+# Built entirely in .awsh + VCL UI + FireDAC!
+# Run: awcli -f examples\ui_demo_db_explorer.awsh
+
+let tempDb = "examples\_ui_demo_store.db"
+let createdTemp = false
+
+let dbPath = $(ui open --title="Open SQLite Database (or Cancel to use Sample DB)" --filter="SQLite DB (*.db;*.sqlite)|*.db;*.sqlite|All Files (*.*)|*.*")
+if $? != 0
+  let dbPath = $tempDb
+  let createdTemp = true
+  if exists($tempDb)
+    rm $tempDb
+  end
+  db exec "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, city TEXT, tier TEXT)" --sqlite=$dbPath
+  db exec "INSERT INTO customers (name, city, tier) VALUES ('Atlasco Polytechnology', 'Algiers', 'Enterprise'), ('Nova Systems', 'Paris', 'Pro'), ('Apex Robotics', 'Berlin', 'Enterprise')" --sqlite=$dbPath
+  db exec "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL, status TEXT)" --sqlite=$dbPath
+  db exec "INSERT INTO orders (customer_id, total, status) VALUES (1, 12500.00, 'Paid'), (2, 3400.50, 'Pending'), (3, 8900.00, 'Paid')" --sqlite=$dbPath
+  ui toast "Sample DB Ready" "Created sample FireDAC SQLite database." --duration=2000
+end
+
+let tables = $(db tables --sqlite=$dbPath)
+let selectedTable = $(echo $tables | ui pick --title="Select Table to Inspect")
+if $? == 0
+  let viewMode = $(ui pick --title="View Mode for $selectedTable" --items="Data Grid (CSV),JSON Tree Inspector,Table Schema")
+  match $viewMode
+    case "Data Grid (CSV)"
+      db export "SELECT * FROM $selectedTable" --sqlite=$dbPath --out=examples\_ui_query.csv
+      ui grid examples\_ui_query.csv --title="Table: $selectedTable"
+      rm examples\_ui_query.csv
+    case "JSON Tree Inspector"
+      db query "SELECT * FROM $selectedTable" --sqlite=$dbPath --json | ui json --title="Table: $selectedTable (JSON)"
+    default
+      db describe $selectedTable --sqlite=$dbPath --json | ui json --title="Schema: $selectedTable"
+  end
+end
+
+if $createdTemp == "true"
+  rm $tempDb
+end
