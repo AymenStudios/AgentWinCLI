@@ -1,31 +1,36 @@
-# publish_github.awsh — Publish AgentWinCLI to GitHub using git + gh
-# Run inside awcli: run publish_github.awsh [public|private]
+# publish_github.awsh — Publish AgentWinCLI to GitHub + Create GitHub Release (git + gh)
+# Run inside awcli: run publish_github.awsh [public|private] [v1.0.0]
 
 let vis = "public"
 if $# >= 1
   let vis = $1
 end
 
-echo "=== Publishing AgentWinCLI to GitHub ($vis) ==="
-
-if !isdir(".git")
-  echo "[1/4] Initializing Git repository..."
-  git init -b main
-else
-  echo "[1/4] Git repository already initialized."
+let tag = "v1.0.0"
+if $# >= 2
+  let tag = $2
 end
 
-echo "[2/4] Staging files..."
+echo "=== Publishing AgentWinCLI to GitHub ($vis, release $tag) ==="
+
+if !isdir(".git")
+  echo "[1/5] Initializing Git repository..."
+  git init -b main
+else
+  echo "[1/5] Git repository already initialized."
+end
+
+echo "[2/5] Staging files..."
 git add .
 
-echo "[3/4] Committing..."
+echo "[3/5] Committing..."
 try
-  git commit -m "Initial release: AgentWinCLI v1.0.0"
+  git commit -m "Release $tag: AgentWinCLI (Shell, Scripting, FireDAC, Win11 UI, AI Brain, MCP, VS Code Run/Debug, Installer)"
 catch err
   echo "      (Nothing new to commit or already committed)"
 end
 
-echo "[4/4] Creating/pushing GitHub repo via gh..."
+echo "[4/5] Pushing GitHub repository via gh/git..."
 try
   git remote get-url origin
   git push -u origin main
@@ -33,4 +38,31 @@ catch err
   gh repo create AgentWinCLI --$vis --source=. --remote=origin --push
 end
 
-echo "=== Done! ==="
+echo "[5/5] Creating/updating GitHub Release $tag..."
+let installer = "dist\AgentWinCLI-Setup-1.0.0-x64.exe"
+let portable  = "build\Win64\Release\AgentWinCLI.exe"
+let hasInstaller = exists($installer)
+let hasPortable  = exists($portable)
+
+try
+  gh release view $tag
+  echo "      Release $tag already exists — uploading assets..."
+  if $hasInstaller
+    gh release upload $tag $installer --clobber
+  end
+  if $hasPortable
+    gh release upload $tag $portable --clobber
+  end
+catch err
+  if $hasInstaller && $hasPortable
+    gh release create $tag $installer $portable --title "AgentWinCLI $tag" --notes-file RELEASE_NOTES.md
+  elif $hasInstaller
+    gh release create $tag $installer --title "AgentWinCLI $tag" --notes-file RELEASE_NOTES.md
+  elif $hasPortable
+    gh release create $tag $portable --title "AgentWinCLI $tag" --notes-file RELEASE_NOTES.md
+  else
+    gh release create $tag --title "AgentWinCLI $tag" --notes-file RELEASE_NOTES.md
+  end
+end
+
+echo "=== Published repository & release $tag! ==="
