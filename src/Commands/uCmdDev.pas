@@ -312,24 +312,48 @@ begin
           ReqMap.AddOrSetValue(M.Value, ExtractFileName(SF));
       end;
 
-      // Scan workspace source files for traceability tags
-      var SrcRoot := Ctx.Cwd;
-      for var F in TDirectory.GetFiles(SrcRoot, '*.*', TSearchOption.soAllDirectories) do
-      begin
-        if (Pos('\.git\', F) > 0) or (Pos('\specs\', F) > 0) or (Pos('\build\', F) > 0) then Continue;
-        var Ext := LowerCase(ExtractFileExt(F));
-        if not MatchStr(Ext, ['.pas', '.dpr', '.ts', '.tsx', '.js', '.jsx', '.py', '.cs', '.go', '.rs', '.java', '.kt', '.cpp', '.c', '.h', '.hpp', '.php', '.rb', '.swift']) then Continue;
-        try
-          var Txt := TFile.ReadAllText(F, TEncoding.UTF8);
-          for var ReqId in ReqMap.Keys do
-            if Pos(ReqId, Txt) > 0 then
+      // Scan workspace source files safely (skipping node_modules, .git, build, etc.)
+      var ReqIdRx := TRegEx.Create('\b(REQ-\d+|AC-\d+)\b', [roCompiled]);
+      var ScanDirs := TStack<string>.Create;
+      try
+        ScanDirs.Push(Ctx.Cwd);
+        while ScanDirs.Count > 0 do
+        begin
+          var CurDir := ScanDirs.Pop;
+          try
+            for var F in TDirectory.GetFiles(CurDir) do
             begin
-              var Cnt := 0;
-              CoveredMap.TryGetValue(ReqId, Cnt);
-              CoveredMap.AddOrSetValue(ReqId, Cnt + 1);
+              var Ext := LowerCase(ExtractFileExt(F));
+              if not MatchStr(Ext, ['.pas', '.dpr', '.ts', '.tsx', '.js', '.jsx', '.py', '.cs', '.go', '.rs', '.java', '.kt', '.cpp', '.c', '.h', '.hpp', '.php', '.rb', '.swift']) then Continue;
+              try
+                var Txt := TFile.ReadAllText(F, TEncoding.UTF8);
+                var SeenInFile := TDictionary<string, Boolean>.Create;
+                try
+                  for var M in ReqIdRx.Matches(Txt) do
+                    if ReqMap.ContainsKey(M.Value) and not SeenInFile.ContainsKey(M.Value) then
+                    begin
+                      SeenInFile.Add(M.Value, True);
+                      var Cnt := 0;
+                      CoveredMap.TryGetValue(M.Value, Cnt);
+                      CoveredMap.AddOrSetValue(M.Value, Cnt + 1);
+                    end;
+                finally
+                  SeenInFile.Free;
+                end;
+              except
+              end;
             end;
-        except
+            for var SubD in TDirectory.GetDirectories(CurDir) do
+            begin
+              var DName := ExtractFileName(SubD);
+              if DName.StartsWith('.') or IsSkipDir(DName) or SameText(DName, 'specs') then Continue;
+              ScanDirs.Push(SubD);
+            end;
+          except
+          end;
         end;
+      finally
+        ScanDirs.Free;
       end;
 
       var JArr := TJSONArray.Create;
@@ -657,7 +681,7 @@ end;
 function CmdAudit(Ctx: TExecContext; Args: TParsedArgs): TCommandResult;
 var
   Root: string;
-  SecretRx: TRegEx;
+  SecretRx, TodoRx: TRegEx;
   JArr: TJSONArray;
   Rows: TList<TArray<string>>;
 
@@ -693,12 +717,14 @@ var
     if Length(Lines) > 1000 then
       AddFinding('LOW', 'large-file', ShortName, Format('%d lines (consider splitting)', [Length(Lines)]));
 
+    var SkipSecret := Pos('uCmdDev', FilePath) > 0;
+    var SkipTodo := SkipSecret or (Pos('uCmdCode', FilePath) > 0);
     for I := 0 to High(Lines) do
     begin
       var L := Lines[I];
-      if SecretRx.IsMatch(L) and (Pos('uCmdDev', FilePath) = 0) then
+      if (not SkipSecret) and SecretRx.IsMatch(L) then
         AddFinding('HIGH', 'possible-secret', ShortName + ':' + IntToStr(I + 1), Trim(Copy(L, 1, 80)));
-      if TRegEx.IsMatch(L, '\b(FIXME|HACK|BUG)\b', [roIgnoreCase]) and (Pos('uCmdDev', FilePath) = 0) and (Pos('uCmdCode', FilePath) = 0) then
+      if (not SkipTodo) and TodoRx.IsMatch(L) then
         AddFinding('LOW', 'todo-marker', ShortName + ':' + IntToStr(I + 1), Trim(Copy(L, 1, 80)));
     end;
   end;
@@ -724,7 +750,8 @@ begin
   if not TDirectory.Exists(Root) then
     Exit(TCommandResult.Fail('Directory not found: ' + Root));
 
-  SecretRx := TRegEx.Create('(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|BEGIN (RSA |EC )?PRIVATE KEY)', []);
+  SecretRx := TRegEx.Create('(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|BEGIN (RSA |EC )?PRIVATE KEY)', [roCompiled]);
+  TodoRx := TRegEx.Create('\b(FIXME|HACK|BUG)\b', [roIgnoreCase, roCompiled]);
   JArr := TJSONArray.Create;
   Rows := TList<TArray<string>>.Create;
   try

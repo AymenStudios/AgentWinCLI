@@ -25,9 +25,20 @@ uses
   uMcpServer in 'src\Agent\uMcpServer.pas';
 
 function QuoteIfNeeded(const S: string): string;
+var
+  C: Char;
+  NeedsQuote: Boolean;
 begin
-  if (S = '') or (Pos(' ', S) > 0) or (Pos(#9, S) > 0) or (Pos('"', S) > 0) then
-    Result := '"' + StringReplace(S, '"', '\"', [rfReplaceAll]) + '"'
+  NeedsQuote := (S = '');
+  if not NeedsQuote then
+    for C in S do
+      if CharInSet(C, [' ', #9, '"', '''', '|', ';', '&', '>', '<', '#', '$', '%', '\']) then
+      begin
+        NeedsQuote := True;
+        Break;
+      end;
+  if NeedsQuote then
+    Result := '''' + StringReplace(S, '''', '''"''"''', [rfReplaceAll]) + ''''
   else
     Result := S;
 end;
@@ -39,9 +50,11 @@ var
   Res: TCommandResult;
   SB: TStringBuilder;
   Mcp: TMcpServer;
+  ComHr: HRESULT;
 
 begin
-  CoInitializeEx(nil, COINIT_MULTITHREADED);
+  ComHr := CoInitializeEx(nil, COINIT_MULTITHREADED);
+  try
   try
     TConsoleHelper.InitConsole;
     RegisterAllCommands;
@@ -168,5 +181,8 @@ begin
       ExitCode := 1;
     end;
   end;
-  CoUninitialize;
+  finally
+    if ComHr >= 0 then
+      CoUninitialize;
+  end;
 end.

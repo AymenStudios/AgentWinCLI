@@ -10,7 +10,7 @@
 
 #define AppName "AgentWinCLI"
 #define AppShort "awcli"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define ExtVersion "1.2.0"
 #define AppPublisher "Aymen Abdelouahab (Atlasco Polytechnology)"
 #define AppExeName "AgentWinCLI.exe"

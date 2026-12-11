@@ -8,7 +8,7 @@ uses
 const
   APP_NAME    = 'AgentWinCLI';
   APP_CMD     = 'awcli';
-  APP_VERSION = '1.0.0';
+  APP_VERSION = '1.0.1';
   APP_AUTHOR  = 'Aymen Abdelouahab';
   APP_COMPANY = 'Atlasco Polytechnology';
 
@@ -252,7 +252,8 @@ begin
       else
       begin
         FBoolFlags.AddOrSetValue(Key, True);
-        if (not IsBoolOnlyFlag(Key)) and (I + 1 < Length(AArgs)) and not AArgs[I + 1].StartsWith('-') then
+        if (not IsBoolOnlyFlag(Key)) and (I + 1 < Length(AArgs)) and
+           ((not AArgs[I + 1].StartsWith('-')) or ((Length(AArgs[I + 1]) > 1) and CharInSet(AArgs[I + 1][2], ['0'..'9']))) then
         begin
           FFlags.AddOrSetValue(Key, AArgs[I + 1]);
           Inc(I);
@@ -274,7 +275,8 @@ begin
       else if Length(Key) = 1 then
       begin
         FBoolFlags.AddOrSetValue(Key, True);
-        if (not IsBoolOnlyFlag(Key)) and (I + 1 < Length(AArgs)) and not AArgs[I + 1].StartsWith('-') then
+        if (not IsBoolOnlyFlag(Key)) and (I + 1 < Length(AArgs)) and
+           ((not AArgs[I + 1].StartsWith('-')) or ((Length(AArgs[I + 1]) > 1) and CharInSet(AArgs[I + 1][2], ['0'..'9']))) then
         begin
           FFlags.AddOrSetValue(Key, AArgs[I + 1]);
           Inc(I);

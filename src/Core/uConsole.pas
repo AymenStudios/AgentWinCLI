@@ -21,6 +21,8 @@ type
   TConsoleHelper = class
   private
     class var FColorEnabled: Boolean;
+    class var FStdoutRedirected: Boolean;
+    class procedure WriteAllBytes(Handle: THandle; const Bytes: TBytes);
   public
     class procedure InitConsole;
     class function IsStdoutRedirected: Boolean;
@@ -58,9 +60,11 @@ begin
   SetConsoleCP(CP_UTF8);
 
   FColorEnabled := False;
+  FStdoutRedirected := True;
   HOut := GetStdHandle(STD_OUTPUT_HANDLE);
   if (HOut <> INVALID_HANDLE_VALUE) and GetConsoleMode(HOut, Mode) then
   begin
+    FStdoutRedirected := False;
     if SetConsoleMode(HOut, Mode or ENABLE_VIRTUAL_TERMINAL_PROCESSING) then
       FColorEnabled := True;
   end;
@@ -137,22 +141,37 @@ end;
 
 class function TConsoleHelper.Colorize(const Text, AnsiCode: string; NoColor: Boolean): string;
 begin
-  if NoColor or not FColorEnabled or IsStdoutRedirected then
+  if NoColor or not FColorEnabled or FStdoutRedirected then
     Result := Text
   else
     Result := AnsiCode + Text + ANSI_RESET;
 end;
 
+class procedure TConsoleHelper.WriteAllBytes(Handle: THandle; const Bytes: TBytes);
+var
+  Offset, Total: Integer;
+  Written: DWORD;
+begin
+  Total := Length(Bytes);
+  Offset := 0;
+  while Offset < Total do
+  begin
+    Written := 0;
+    if (not WriteFile(Handle, Bytes[Offset], DWORD(Total - Offset), Written, nil)) or (Written = 0) then
+      Break;
+    Inc(Offset, Integer(Written));
+  end;
+end;
+
 class procedure TConsoleHelper.WriteOut(const S: string);
 var
   Bytes: TBytes;
-  Written: DWORD;
   HOut: THandle;
 begin
   if S = '' then Exit;
   Bytes := TEncoding.UTF8.GetBytes(S);
   HOut := GetStdHandle(STD_OUTPUT_HANDLE);
-  WriteFile(HOut, Bytes[0], Length(Bytes), Written, nil);
+  WriteAllBytes(HOut, Bytes);
 end;
 
 class procedure TConsoleHelper.WriteOutLn(const S: string);
@@ -163,12 +182,11 @@ end;
 class procedure TConsoleHelper.WriteErrLn(const S: string);
 var
   Bytes: TBytes;
-  Written: DWORD;
   HErr: THandle;
 begin
   Bytes := TEncoding.UTF8.GetBytes(S + sLineBreak);
   HErr := GetStdHandle(STD_ERROR_HANDLE);
-  WriteFile(HErr, Bytes[0], Length(Bytes), Written, nil);
+  WriteAllBytes(HErr, Bytes);
 end;
 
 function VisibleLen(const S: string): Integer;
@@ -267,6 +285,7 @@ begin
   if Format = ofJson then
   begin
     Envelope := TJSONObject.Create;
+    var DataPair: TJSONPair := nil;
     try
       Envelope.AddPair('ok', TJSONBool.Create(Res.Success));
       Envelope.AddPair('exitCode', TJSONNumber.Create(Res.ExitCode));
@@ -275,7 +294,10 @@ begin
       if Res.ErrorMessage <> '' then
         Envelope.AddPair('error', Res.ErrorMessage);
       if Res.JsonData <> nil then
-        Envelope.AddPair('data', Res.JsonData.Clone as TJSONValue)
+      begin
+        DataPair := TJSONPair.Create('data', Res.JsonData);
+        Envelope.AddPair(DataPair);
+      end
       else if Res.TextOutput <> '' then
         Envelope.AddPair('output', Res.TextOutput);
 
@@ -284,6 +306,12 @@ begin
       else
         Result := Envelope.ToJSON;
     finally
+      if DataPair <> nil then
+      begin
+        Envelope.RemovePair('data');
+        DataPair.JsonValue := nil;
+        DataPair.Free;
+      end;
       Envelope.Free;
     end;
     Exit;

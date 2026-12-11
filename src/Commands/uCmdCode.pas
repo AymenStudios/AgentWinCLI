@@ -124,7 +124,7 @@ begin
     ExtFilter := '.' + ExtFilter;
   MaxMatches := Max(1, Args.FlagInt('max', 'm', 200));
 
-  RegexOpts := [];
+  RegexOpts := [roCompiled];
   if IgnoreCase then
     Include(RegexOpts, roIgnoreCase);
 
@@ -230,9 +230,14 @@ begin
   DryRun := Args.HasFlag('dry-run');
   IgnoreCase := Args.HasFlag('ignore-case', 'i');
 
-  RegexOpts := [];
+  RegexOpts := [roCompiled];
   if IgnoreCase then Include(RegexOpts, roIgnoreCase);
-  Regex := TRegEx.Create(Pattern, RegexOpts);
+  try
+    Regex := TRegEx.Create(Pattern, RegexOpts);
+  except
+    on E: Exception do
+      Exit(TCommandResult.Fail('Invalid regex: ' + E.Message));
+  end;
 
   FilesChanged := 0;
   TotalRepl := 0;
@@ -583,6 +588,8 @@ var
   JObj: TJSONObject;
 begin
   Root := Ctx.ResolvePath(Args.Positional(0, '.'));
+  if not TDirectory.Exists(Root) then
+    Exit(TCommandResult.Fail('Directory not found: ' + Root));
   Config := Args.FlagValue('config', 'c', 'Debug');
   PlatformName := Args.FlagValue('platform', 'p', 'Win64');
 
@@ -777,7 +784,7 @@ var
         Inc(S.Blank)
       else if Trimmed.StartsWith('//') or Trimmed.StartsWith('#') or
               Trimmed.StartsWith('--') or Trimmed.StartsWith('/*') or
-              Trimmed.StartsWith('{') then
+              (Trimmed.StartsWith('{') and MatchStr(Ext, ['.pas', '.dpr', '.dpk', '.inc'])) then
         Inc(S.Comments)
       else
         Inc(S.Code);
@@ -882,7 +889,8 @@ begin
         if (Length(Clean) mod 2) <> 0 then
           Exit(TCommandResult.Fail('Invalid hex string (odd length)'));
         SetLength(Bytes, Length(Clean) div 2);
-        HexToBin(PChar(Clean), @Bytes[0], Length(Bytes));
+        if HexToBin(PChar(Clean), @Bytes[0], Length(Bytes)) <> Length(Bytes) then
+          Exit(TCommandResult.Fail('Invalid hex character in input'));
         Output := TEncoding.UTF8.GetString(Bytes);
       end;
     end

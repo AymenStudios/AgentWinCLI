@@ -116,11 +116,52 @@ begin
 end;
 
 class function TShellEngine.QuoteWinArg(const Arg: string): string;
+var
+  I, Backslashes: Integer;
+  SB: TStringBuilder;
+  NeedsQuote: Boolean;
 begin
-  if (Arg = '') or (Pos(' ', Arg) > 0) or (Pos(#9, Arg) > 0) or (Pos('"', Arg) > 0) then
-    Result := '"' + StringReplace(Arg, '"', '\"', [rfReplaceAll]) + '"'
-  else
-    Result := Arg;
+  if Arg = '' then Exit('""');
+  NeedsQuote := False;
+  for I := 1 to Length(Arg) do
+    if CharInSet(Arg[I], [' ', #9, '"']) then
+    begin
+      NeedsQuote := True;
+      Break;
+    end;
+  if not NeedsQuote then
+    Exit(Arg);
+
+  SB := TStringBuilder.Create;
+  try
+    SB.Append('"');
+    Backslashes := 0;
+    for I := 1 to Length(Arg) do
+    begin
+      if Arg[I] = '\' then
+        Inc(Backslashes)
+      else if Arg[I] = '"' then
+      begin
+        if Backslashes > 0 then
+          SB.Append(StringOfChar('\', Backslashes * 2));
+        Backslashes := 0;
+        SB.Append('\"');
+      end
+      else
+      begin
+        if Backslashes > 0 then
+          SB.Append(StringOfChar('\', Backslashes));
+        Backslashes := 0;
+        SB.Append(Arg[I]);
+      end;
+    end;
+    if Backslashes > 0 then
+      SB.Append(StringOfChar('\', Backslashes * 2));
+    SB.Append('"');
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
 end;
 
 class function TShellEngine.ResolveExecutable(Ctx: TExecContext; const Name: string): string;
@@ -182,17 +223,18 @@ var
   ExitCode: DWORD;
   WaitRes: DWORD;
 
-  procedure DrainPipe(PipeHandle: THandle; MS: TMemoryStream);
+  function DrainPipe(PipeHandle: THandle; MS: TMemoryStream): Boolean;
   var
-    Buf: TBytes;
+    Buf: array[0..8191] of Byte;
     Avail, BytesRead: DWORD;
   begin
-    SetLength(Buf, 8192);
+    Result := False;
     while PeekNamedPipe(PipeHandle, nil, 0, nil, @Avail, nil) and (Avail > 0) do
     begin
-      if not ReadFile(PipeHandle, Buf[0], Length(Buf), BytesRead, nil) or (BytesRead = 0) then
+      if not ReadFile(PipeHandle, Buf[0], SizeOf(Buf), BytesRead, nil) or (BytesRead = 0) then
         Break;
       MS.WriteBuffer(Buf[0], BytesRead);
+      Result := True;
     end;
   end;
 
@@ -213,16 +255,23 @@ begin
   try
     if (Ext = '.bat') or (Ext = '.cmd') then
     begin
-      SB.Append('cmd.exe /c ');
+      SB.Append('cmd.exe /s /c "');
       SB.Append(QuoteWinArg(ResolvedExe));
+      for I := 0 to High(Args) do
+      begin
+        SB.Append(' ');
+        SB.Append(QuoteWinArg(Args[I]));
+      end;
+      SB.Append('"');
     end
     else
-      SB.Append(QuoteWinArg(ResolvedExe));
-
-    for I := 0 to High(Args) do
     begin
-      SB.Append(' ');
-      SB.Append(QuoteWinArg(Args[I]));
+      SB.Append(QuoteWinArg(ResolvedExe));
+      for I := 0 to High(Args) do
+      begin
+        SB.Append(' ');
+        SB.Append(QuoteWinArg(Args[I]));
+      end;
     end;
     CmdLine := SB.ToString;
   finally
@@ -285,9 +334,12 @@ begin
   end;
   SetHandleInformation(HInWrite, HANDLE_FLAG_INHERIT, 0);
 
-  var OutMS := TMemoryStream.Create;
-  var ErrMS := TMemoryStream.Create;
+  var OutMS: TMemoryStream := nil;
+  var ErrMS: TMemoryStream := nil;
+  ZeroMemory(@PI, SizeOf(PI));
   try
+    OutMS := TMemoryStream.Create;
+    ErrMS := TMemoryStream.Create;
     ZeroMemory(@SI, SizeOf(SI));
     SI.cb := SizeOf(SI);
     SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
@@ -299,7 +351,6 @@ begin
     else
       SI.hStdError := HErrWrite;
 
-    ZeroMemory(@PI, SizeOf(PI));
     if not CreateProcess(nil, PChar(CmdLine), nil, nil, True,
       CREATE_NO_WINDOW, nil, PChar(Ctx.Cwd), SI, PI) then
     begin
@@ -313,22 +364,49 @@ begin
     CloseHandle(HErrWrite); HErrWrite := 0;
     CloseHandle(HInRead);   HInRead := 0;
 
-    // Write stdin if provided, then close stdin so child sees EOF
+    // Write stdin asynchronously on a worker thread to prevent >4KB pipe deadlock
     if StdinData <> '' then
     begin
       var InBytes := TEncoding.UTF8.GetBytes(StdinData);
-      var Written: DWORD := 0;
-      WriteFile(HInWrite, InBytes[0], Length(InBytes), Written, nil);
+      var WriteHandle := HInWrite;
+      HInWrite := 0; // Ownership transferred to writer thread
+      TThread.CreateAnonymousThread(
+        procedure
+        var
+          Offset, Total: Integer;
+          Written: DWORD;
+        begin
+          try
+            Total := Length(InBytes);
+            Offset := 0;
+            while Offset < Total do
+            begin
+              Written := 0;
+              if (not WriteFile(WriteHandle, InBytes[Offset], DWORD(Total - Offset), Written, nil)) or (Written = 0) then
+                Break;
+              Inc(Offset, Integer(Written));
+            end;
+          finally
+            CloseHandle(WriteHandle);
+          end;
+        end).Start;
+    end
+    else
+    begin
+      CloseHandle(HInWrite); HInWrite := 0;
     end;
-    CloseHandle(HInWrite); HInWrite := 0;
 
-    // Poll & drain pipes to prevent deadlock
+    // Poll & drain pipes with zero-wait while data is flowing
     var StartTick := GetTickCount64;
     while True do
     begin
-      DrainPipe(HOutRead, OutMS);
-      DrainPipe(HErrRead, ErrMS);
-      WaitRes := WaitForSingleObject(PI.hProcess, 25);
+      var GotData := DrainPipe(HOutRead, OutMS);
+      if DrainPipe(HErrRead, ErrMS) then
+        GotData := True;
+      if GotData then
+        WaitRes := WaitForSingleObject(PI.hProcess, 0)
+      else
+        WaitRes := WaitForSingleObject(PI.hProcess, 10);
       if WaitRes = WAIT_OBJECT_0 then
         Break;
       if (TimeoutMs > 0) and (GetTickCount64 - StartTick >= TimeoutMs) then
@@ -347,9 +425,6 @@ begin
       Result.ExitCode := Integer(ExitCode)
     else
       Result.ExitCode := 1;
-
-    CloseHandle(PI.hProcess);
-    CloseHandle(PI.hThread);
 
     if OutMS.Size > 0 then
     begin
@@ -373,6 +448,8 @@ begin
       Result.ErrorMessage := Format('Process timed out after %d ms', [TimeoutMs]);
     end;
   finally
+    if PI.hProcess <> 0 then CloseHandle(PI.hProcess);
+    if PI.hThread <> 0 then CloseHandle(PI.hThread);
     if HOutRead <> 0 then CloseHandle(HOutRead);
     if HOutWrite <> 0 then CloseHandle(HOutWrite);
     if HErrRead <> 0 then CloseHandle(HErrRead);
@@ -433,6 +510,8 @@ begin
     Parsed := TParsedArgs.Create(SubArgs);
     OldFormat := Ctx.Format;
     OldNoColor := Ctx.NoColor;
+    var OldStdinText := Ctx.StdinText;
+    var OldHasStdin := Ctx.HasStdin;
     try
       Ctx.Format := LocalFormat;
       Ctx.NoColor := LocalNoColor;
@@ -461,8 +540,8 @@ begin
     finally
       Ctx.Format := OldFormat;
       Ctx.NoColor := OldNoColor;
-      Ctx.StdinText := '';
-      Ctx.HasStdin := False;
+      Ctx.StdinText := OldStdinText;
+      Ctx.HasStdin := OldHasStdin;
       Parsed.Free;
     end;
     Exit;
@@ -489,6 +568,11 @@ begin
     if ErrMsg = '' then
       ErrMsg := Format('Process exited with code %d', [ExtRes.ExitCode]);
     Result := TCommandResult.Fail(ErrMsg, ExtRes.ExitCode, JObj);
+  end
+  else if UsePassThrough then
+  begin
+    JObj.Free;
+    Result := TCommandResult.Ok('', nil);
   end
   else
   begin
@@ -525,13 +609,20 @@ begin
     // Output redirection on this stage
     if Pipe.Stages[I].RedirectOut <> '' then
     begin
-      var OutPath := Ctx.ResolvePath(Pipe.Stages[I].RedirectOut);
-      var OutText := TConsoleHelper.RenderResult(StageRes, StageFmt, True, True);
-      if Pipe.Stages[I].RedirectAppend then
-        TFile.AppendAllText(OutPath, OutText, TEncoding.UTF8)
-      else
-        TFile.WriteAllText(OutPath, OutText, TEncoding.UTF8);
-      StageRes.TextOutput := '';
+      try
+        var OutPath := Ctx.ResolvePath(Pipe.Stages[I].RedirectOut);
+        var OutText := TConsoleHelper.RenderResult(StageRes, StageFmt, True, True);
+        if Pipe.Stages[I].RedirectAppend then
+          TFile.AppendAllText(OutPath, OutText, TEncoding.UTF8)
+        else
+          TFile.WriteAllText(OutPath, OutText, TEncoding.UTF8);
+        StageRes.TextOutput := '';
+        StageRes.Message := '';
+        StageRes.FreeData;
+      except
+        StageRes.FreeData;
+        raise;
+      end;
     end;
 
     if I < High(Pipe.Stages) then

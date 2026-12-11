@@ -6,12 +6,12 @@ if $# >= 1
   let vis = $1
 end
 
-let tag = "v1.0.0"
+let tag = "v1.0.1"
 if $# >= 2
   let tag = $2
 end
 
-let installer = "dist\AgentWinCLI-Setup-1.0.0-x64.exe"
+let installer = "dist\AgentWinCLI-Setup-1.0.1-x64.exe"
 let portable  = "build\Win64\Release\AgentWinCLI.exe"
 let checksums = "dist\SHA256SUMS.txt"
 

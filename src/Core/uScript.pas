@@ -465,7 +465,7 @@ begin
   SkipWS;
   if MatchStr('!') then
     Exit(IfThen(not StrToTruthy(ParseUnary), 'true', 'false'));
-  if (Peek = '-') and CharInSet(Peek(1), ['0'..'9', '$', '(']) then
+  if (Peek = '-') and CharInSet(Peek(1), ['0'..'9', '$', '(', 'A'..'Z', 'a'..'z', '_', '-', ' ']) then
   begin
     Inc(FPos);
     var V := ParseUnary;
@@ -721,9 +721,10 @@ end;
 function ExecBlock(Ctx: TExecContext; const Lines: TArray<string>;
   StartIdx, EndIdx: Integer; RenderOutput: Boolean;
   out Signal: TFlowSignal; out RetVal: string;
-  StopOnError: Boolean = False): TCommandResult;
+  StopOnError: Boolean = False; RecDepth: Integer = 0): TCommandResult;
 const
   MAX_LOOP_ITERS = 100000;
+  MAX_REC_DEPTH = 64;
 var
   I: Integer;
   Line, LowerLine: string;
@@ -731,7 +732,10 @@ begin
   Result := TCommandResult.Ok('');
   Signal := fsNone;
   RetVal := '';
+  if RecDepth > MAX_REC_DEPTH then
+    Exit(TCommandResult.Fail('Maximum script recursion depth exceeded (64)'));
 
+  try
   I := StartIdx;
   while (I <= EndIdx) and not Ctx.ShouldExit do
   begin
@@ -889,7 +893,7 @@ begin
           if CaseIsDefault[CIdx] or SameText(Subject, CaseVals[CIdx]) then
           begin
             Result.FreeData;
-            Result := ExecBlock(Ctx, Lines, CaseStarts[CIdx], CaseEnds[CIdx], RenderOutput, Signal, RetVal);
+            Result := ExecBlock(Ctx, Lines, CaseStarts[CIdx], CaseEnds[CIdx], RenderOutput, Signal, RetVal, StopOnError, RecDepth + 1);
             Break;
           end;
         end;
@@ -899,7 +903,7 @@ begin
         CaseIsDefault.Free;
         CaseVals.Free;
       end;
-      if Signal <> fsNone then Exit;
+      if (Signal <> fsNone) or (StopOnError and not Result.Success) then Exit;
       I := BlockEnd + 1;
       Continue;
     end;
@@ -976,7 +980,7 @@ begin
           if TScriptEngine.EvalBool(Ctx, BranchConds[B]) then
           begin
             Result.FreeData;
-            Result := ExecBlock(Ctx, Lines, BranchStarts[B], BranchEnds[B], RenderOutput, Signal, RetVal);
+            Result := ExecBlock(Ctx, Lines, BranchStarts[B], BranchEnds[B], RenderOutput, Signal, RetVal, StopOnError, RecDepth + 1);
             Break;
           end;
         end;
@@ -986,7 +990,7 @@ begin
         BranchConds.Free;
       end;
 
-      if Signal <> fsNone then Exit;
+      if (Signal <> fsNone) or (StopOnError and not Result.Success) then Exit;
       I := BlockEnd + 1;
       Continue;
     end;
@@ -1006,7 +1010,8 @@ begin
           Exit(TCommandResult.Fail('while loop exceeded safety limit (100000 iterations)'));
         end;
         Result.FreeData;
-        Result := ExecBlock(Ctx, Lines, I + 1, BlockEnd - 1, RenderOutput, Signal, RetVal);
+        Result := ExecBlock(Ctx, Lines, I + 1, BlockEnd - 1, RenderOutput, Signal, RetVal, StopOnError, RecDepth + 1);
+        if StopOnError and not Result.Success then Exit;
         if Signal = fsBreak then begin Signal := fsNone; Break; end;
         if Signal = fsContinue then begin Signal := fsNone; Continue; end;
         if Signal = fsReturn then Exit;
@@ -1032,10 +1037,17 @@ begin
       var Items := TList<string>.Create;
       try
         var DotsPos := Pos('..', IterExpr);
-        if DotsPos > 1 then
+        var StartNum, EndNum: Integer;
+        var IsRange := (DotsPos > 1) and (Pos('$(', IterExpr) = 0) and (Pos('"', IterExpr) = 0) and (Pos('''', IterExpr) = 0) and
+          TryStrToInt(Trim(TScriptEngine.EvalExpr(Ctx, Copy(IterExpr, 1, DotsPos - 1))), StartNum) and
+          TryStrToInt(Trim(TScriptEngine.EvalExpr(Ctx, Copy(IterExpr, DotsPos + 2, MaxInt))), EndNum);
+        if IsRange then
         begin
-          var StartNum := StrToIntDef(TScriptEngine.EvalExpr(Ctx, Copy(IterExpr, 1, DotsPos - 1)), 0);
-          var EndNum := StrToIntDef(TScriptEngine.EvalExpr(Ctx, Copy(IterExpr, DotsPos + 2, MaxInt)), -1);
+          if Abs(EndNum - StartNum) > MAX_LOOP_ITERS then
+          begin
+            Result.FreeData;
+            Exit(TCommandResult.Fail('for range exceeded safety limit (100000 items)'));
+          end;
           if StartNum <= EndNum then
             for var N := StartNum to EndNum do Items.Add(IntToStr(N))
           else
@@ -1060,7 +1072,8 @@ begin
           if Ctx.ShouldExit then Break;
           Ctx.SetVar(LoopVar, Item);
           Result.FreeData;
-          Result := ExecBlock(Ctx, Lines, I + 1, BlockEnd - 1, RenderOutput, Signal, RetVal);
+          Result := ExecBlock(Ctx, Lines, I + 1, BlockEnd - 1, RenderOutput, Signal, RetVal, StopOnError, RecDepth + 1);
+          if StopOnError and not Result.Success then Exit;
           if Signal = fsBreak then begin Signal := fsNone; Break; end;
           if Signal = fsContinue then begin Signal := fsNone; Continue; end;
           if Signal = fsReturn then Exit;
@@ -1174,7 +1187,8 @@ begin
       Result.FreeData;
       var FnSig: TFlowSignal;
       var FnRet: string;
-      Result := ExecBlock(Ctx, UF.Body, 0, High(UF.Body), RenderOutput, FnSig, FnRet);
+      Result := ExecBlock(Ctx, UF.Body, 0, High(UF.Body), RenderOutput, FnSig, FnRet, StopOnError, RecDepth + 1);
+      if StopOnError and not Result.Success then Exit;
       Inc(I);
       Continue;
     end;
@@ -1188,6 +1202,10 @@ begin
     if StopOnError and RenderOutput and (Result.TextOutput <> '') then
       TConsoleHelper.WriteOutLn(TrimRight(Result.TextOutput));
     Inc(I);
+  end;
+  except
+    Result.FreeData;
+    raise;
   end;
 end;
 

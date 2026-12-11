@@ -9,7 +9,7 @@ implementation
 uses
   System.SysUtils, System.Classes, System.IOUtils, System.JSON,
   System.Generics.Collections, System.StrUtils, System.Win.Registry,
-  System.Net.HttpClient, System.Net.URLClient, System.NetConsts, System.Hash,
+  System.Net.HttpClient, System.Net.URLClient, System.NetConsts, System.NetEncoding, System.Hash,
   Winapi.Windows, Winapi.WinSvc, Winapi.Winsock2,
   uTypes, uConsole, uShell;
 
@@ -236,9 +236,10 @@ begin
       if BytesNeeded = 0 then
         Exit(TCommandResult.Ok('No services returned.', TJSONArray.Create));
 
-      SetLength(Buf, BytesNeeded);
+      ResumeHandle := 0;
+      SetLength(Buf, BytesNeeded + 4096);
       if not EnumServicesStatusEx(HSCM, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
-        @Buf[0], BytesNeeded, @BytesNeeded, @ServicesReturned, @ResumeHandle, nil) then
+        @Buf[0], DWORD(Length(Buf)), @BytesNeeded, @ServicesReturned, @ResumeHandle, nil) then
         Exit(TCommandResult.Fail('EnumServicesStatusEx failed: ' + SysErrorMessage(GetLastError)));
 
       JArr := TJSONArray.Create;
@@ -388,7 +389,14 @@ begin
       var FullOut := Ctx.ResolvePath(OutFile);
       OutStream := TFileStream.Create(FullOut, fmCreate);
       try
-        Resp := Client.Get(Url, OutStream, Headers);
+        try
+          Resp := Client.Get(Url, OutStream, Headers);
+        except
+          OutStream.Free;
+          OutStream := nil;
+          if TFile.Exists(FullOut) then TFile.Delete(FullOut);
+          raise;
+        end;
       finally
         OutStream.Free;
       end;
@@ -411,11 +419,12 @@ begin
       if Method = 'GET' then Resp := Client.Get(Url, nil, Headers)
       else if Method = 'POST' then Resp := Client.Post(Url, ReqBody, nil, Headers)
       else if Method = 'PUT' then Resp := Client.Put(Url, ReqBody, nil, Headers)
+      else if Method = 'PATCH' then Resp := Client.Patch(Url, ReqBody, nil, Headers)
       else if Method = 'DELETE' then Resp := Client.Delete(Url, nil, Headers)
       else if Method = 'HEAD' then Resp := Client.Head(Url, Headers)
       else Exit(TCommandResult.Fail('Unsupported HTTP method: ' + Method));
 
-      var RespText := Resp.ContentAsString(TEncoding.UTF8);
+      var RespText := Resp.ContentAsString();
       JObj := TJSONObject.Create;
       JObj.AddPair('status', TJSONNumber.Create(Resp.StatusCode));
       JObj.AddPair('statusText', Resp.StatusText);
@@ -459,35 +468,47 @@ begin
     if GetAddrInfoW(PWideChar(Host), PWideChar(IntToStr(Port)), Hints, Res) <> 0 then
       Exit;
     try
-      Sock := socket(Res.ai_family, Res.ai_socktype, Res.ai_protocol);
-      if Sock = INVALID_SOCKET then Exit;
-      try
-        NonBlock := 1;
-        ioctlsocket(Sock, LongInt(FIONBIO), NonBlock);
-        StartTick := GetTickCount64;
-        if connect(Sock, Res.ai_addr^, Integer(Res.ai_addrlen)) = 0 then
-        begin
-          LatencyMs := Int64(GetTickCount64 - StartTick);
-          Exit(True);
-        end;
-        if WSAGetLastError <> WSAEWOULDBLOCK then Exit;
-
-        WriteSet.fd_count := 1;
-        WriteSet.fd_array[0] := Sock;
-        TV.tv_sec := TimeoutMs div 1000;
-        TV.tv_usec := (TimeoutMs mod 1000) * 1000;
-        if select(0, nil, @WriteSet, nil, @TV) > 0 then
-        begin
-          SockErr := 0;
-          ErrLen := SizeOf(SockErr);
-          if (getsockopt(Sock, SOL_SOCKET, SO_ERROR, @SockErr, ErrLen) = 0) and (SockErr = 0) then
+      var Cur := Res;
+      while Cur <> nil do
+      begin
+        Sock := socket(Cur.ai_family, Cur.ai_socktype, Cur.ai_protocol);
+        if Sock <> INVALID_SOCKET then
+        try
+          NonBlock := 1;
+          ioctlsocket(Sock, LongInt(FIONBIO), NonBlock);
+          StartTick := GetTickCount64;
+          if connect(Sock, Cur.ai_addr^, Integer(Cur.ai_addrlen)) = 0 then
           begin
             LatencyMs := Int64(GetTickCount64 - StartTick);
-            Result := True;
+            Exit(True);
           end;
+          if WSAGetLastError = WSAEWOULDBLOCK then
+          begin
+            var ExceptSet: TFDSet;
+            WriteSet.fd_count := 1;
+            WriteSet.fd_array[0] := Sock;
+            ExceptSet.fd_count := 1;
+            ExceptSet.fd_array[0] := Sock;
+            TV.tv_sec := TimeoutMs div 1000;
+            TV.tv_usec := (TimeoutMs mod 1000) * 1000;
+            if select(0, nil, @WriteSet, @ExceptSet, @TV) > 0 then
+            begin
+              if FD_ISSET(Sock, WriteSet) then
+              begin
+                SockErr := 0;
+                ErrLen := SizeOf(SockErr);
+                if (getsockopt(Sock, SOL_SOCKET, SO_ERROR, @SockErr, ErrLen) = 0) and (SockErr = 0) then
+                begin
+                  LatencyMs := Int64(GetTickCount64 - StartTick);
+                  Exit(True);
+                end;
+              end;
+            end;
+          end;
+        finally
+          closesocket(Sock);
         end;
-      finally
-        closesocket(Sock);
+        Cur := Cur.ai_next;
       end;
     finally
       FreeAddrInfoW(Res^);
@@ -705,8 +726,13 @@ begin
     if Url = '' then Exit(TCommandResult.Fail('Usage: net download <url> [--out=file]'));
     if OutPath = '' then
     begin
-      var Slash := LastDelimiter('/', Url);
-      OutPath := IfThen(Slash > 0, Copy(Url, Slash + 1, MaxInt), 'download.bin');
+      var CleanUrl := Url;
+      var QIdx := Pos('?', CleanUrl);
+      if QIdx > 0 then CleanUrl := Copy(CleanUrl, 1, QIdx - 1);
+      var HIdx := Pos('#', CleanUrl);
+      if HIdx > 0 then CleanUrl := Copy(CleanUrl, 1, HIdx - 1);
+      var Slash := LastDelimiter('/', CleanUrl);
+      OutPath := IfThen(Slash > 0, Copy(CleanUrl, Slash + 1, MaxInt), 'download.bin');
       if OutPath = '' then OutPath := 'download.bin';
     end;
     var FullOut := Ctx.ResolvePath(OutPath);
@@ -716,7 +742,14 @@ begin
       var FS := TFileStream.Create(FullOut, fmCreate);
       var Resp: IHTTPResponse;
       try
-        Resp := Client.Get(Url, FS);
+        try
+          Resp := Client.Get(Url, FS);
+        except
+          FS.Free;
+          FS := nil;
+          if TFile.Exists(FullOut) then TFile.Delete(FullOut);
+          raise;
+        end;
       finally
         FS.Free;
       end;
@@ -749,6 +782,9 @@ begin
       if SrvSock = INVALID_SOCKET then
         Exit(TCommandResult.Fail('socket() failed'));
       try
+        var ReuseVal: Integer := 1;
+        setsockopt(SrvSock, SOL_SOCKET, SO_REUSEADDR, @ReuseVal, SizeOf(ReuseVal));
+
         var Addr: TSockAddrIn;
         ZeroMemory(@Addr, SizeOf(Addr));
         Addr.sin_family := AF_INET;
@@ -760,6 +796,7 @@ begin
         if listen(SrvSock, 16) <> 0 then
           Exit(TCommandResult.Fail('listen() failed'));
 
+        var ServeRootPrefix := IncludeTrailingPathDelimiter(TPath.GetFullPath(ServeRoot));
         TConsoleHelper.WriteOutLn(Format('Serving %s on http://127.0.0.1:%d (Ctrl+C to stop)',
           [ServeRoot, Port]));
 
@@ -779,20 +816,38 @@ begin
               if Length(ReqParts) >= 2 then UrlPath := ReqParts[1];
               var QPos := Pos('?', UrlPath);
               if QPos > 0 then UrlPath := Copy(UrlPath, 1, QPos - 1);
+              UrlPath := TNetEncoding.URL.Decode(UrlPath);
               if UrlPath = '/' then UrlPath := '/index.html';
 
               var LocalFile := TPath.GetFullPath(TPath.Combine(ServeRoot,
                 StringReplace(UrlPath.TrimLeft(['/']), '/', '\', [rfReplaceAll])));
-              if LocalFile.StartsWith(ServeRoot, True) and TFile.Exists(LocalFile) then
+              if LocalFile.StartsWith(ServeRootPrefix, True) and TFile.Exists(LocalFile) then
               begin
-                var BodyBytes := TFile.ReadAllBytes(LocalFile);
-                var Hdr := Format('HTTP/1.1 200 OK'#13#10'Content-Type: %s'#13#10'Content-Length: %d'#13#10'Connection: close'#13#10#13#10,
-                  [GuessMimeType(LocalFile), Length(BodyBytes)]);
-                var HdrBytes := TEncoding.ASCII.GetBytes(Hdr);
-                send(CliSock, HdrBytes[0], Length(HdrBytes), 0);
-                if Length(BodyBytes) > 0 then
-                  send(CliSock, BodyBytes[0], Length(BodyBytes), 0);
-                TConsoleHelper.WriteOutLn('200 ' + UrlPath);
+                try
+                  var BodyBytes := TFile.ReadAllBytes(LocalFile);
+                  var Hdr := Format('HTTP/1.1 200 OK'#13#10'Content-Type: %s'#13#10'Content-Length: %d'#13#10'Connection: close'#13#10#13#10,
+                    [GuessMimeType(LocalFile), Length(BodyBytes)]);
+                  var HdrBytes := TEncoding.ASCII.GetBytes(Hdr);
+                  var Sent := 0;
+                  while Sent < Length(HdrBytes) do
+                  begin
+                    var N := send(CliSock, HdrBytes[Sent], Length(HdrBytes) - Sent, 0);
+                    if N <= 0 then Break;
+                    Inc(Sent, N);
+                  end;
+                  Sent := 0;
+                  while Sent < Length(BodyBytes) do
+                  begin
+                    var N := send(CliSock, BodyBytes[Sent], Length(BodyBytes) - Sent, 0);
+                    if N <= 0 then Break;
+                    Inc(Sent, N);
+                  end;
+                  TConsoleHelper.WriteOutLn('200 ' + UrlPath);
+                except
+                  var Err500 := TEncoding.UTF8.GetBytes('HTTP/1.1 500 Internal Server Error'#13#10'Content-Length: 5'#13#10'Connection: close'#13#10#13#10'Error');
+                  send(CliSock, Err500[0], Length(Err500), 0);
+                  TConsoleHelper.WriteOutLn('500 ' + UrlPath);
+                end;
               end
               else
               begin

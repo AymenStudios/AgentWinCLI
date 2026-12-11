@@ -756,9 +756,10 @@ begin
               var F := Qry.Fields[ColIdx];
               if F.IsNull then
                 SB.Append('NULL')
-              else if F.DataType in [ftSmallint, ftInteger, ftWord, ftAutoInc, ftLargeint,
-                                     ftFloat, ftCurrency, ftBCD, ftFMTBcd, ftSingle, ftExtended] then
+              else if F.DataType in [ftShortint, ftByte, ftSmallint, ftInteger, ftWord, ftLongWord, ftAutoInc, ftLargeint] then
                 SB.Append(F.AsString)
+              else if F.DataType in [ftFloat, ftCurrency, ftBCD, ftFMTBcd, ftSingle, ftExtended] then
+                SB.Append(FloatToStr(F.AsFloat, TFormatSettings.Invariant))
               else
                 SB.Append(QuotedStr(F.AsString));
             end;
@@ -809,6 +810,7 @@ begin
         Conn.StartTransaction;
         try
           RowCount := 0;
+          var LastSql := '';
           for var Elem in Arr do
           begin
             if not (Elem is TJSONObject) then Continue;
@@ -824,13 +826,31 @@ begin
                 Cols.Append(RowObj.Pairs[I].JsonString.Value);
                 Params.Append(':p' + IntToStr(I));
               end;
-              Qry.SQL.Text := Format('INSERT INTO %s (%s) VALUES (%s)',
+              var NewSql := Format('INSERT INTO %s (%s) VALUES (%s)',
                 [TableName, Cols.ToString, Params.ToString]);
+              if NewSql <> LastSql then
+              begin
+                Qry.SQL.Text := NewSql;
+                LastSql := NewSql;
+              end;
               for var I := 0 to RowObj.Count - 1 do
               begin
                 var V := RowObj.Pairs[I].JsonValue;
                 if V is TJSONNull then
-                  Qry.Params[I].Clear
+                begin
+                  Qry.Params[I].DataType := ftString;
+                  Qry.Params[I].Clear;
+                end
+                else if V is TJSONBool then
+                  Qry.Params[I].AsBoolean := TJSONBool(V).AsBoolean
+                else if V is TJSONNumber then
+                begin
+                  var I64: Int64;
+                  if TryStrToInt64(V.Value, I64) then
+                    Qry.Params[I].AsLargeInt := I64
+                  else
+                    Qry.Params[I].AsFloat := TJSONNumber(V).AsDouble;
+                end
                 else
                   Qry.Params[I].AsString := V.Value;
               end;

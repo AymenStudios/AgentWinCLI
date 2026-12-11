@@ -192,10 +192,10 @@ begin
         try
           while (I <= Len) and (Line[I] <> '"') do
           begin
-            if (Line[I] = '\') and (I < Len) and (Line[I + 1] = '"') then
+            if (Line[I] = '\') and (I < Len) and CharInSet(Line[I + 1], ['"', '\']) then
             begin
               Inc(I);
-              Inner.Append('"');
+              Inner.Append(Line[I]);
             end
             else
               Inner.Append(Line[I]);
@@ -366,7 +366,7 @@ begin
         CurCmd.MergeStderr := True
       else if (Tok = OP_REDIR_OUT) or (Tok = OP_REDIR_APP) then
       begin
-        if I + 1 < Length(Tokens) then
+        if (I + 1 < Length(Tokens)) and not Tokens[I + 1].StartsWith(#1) then
         begin
           Inc(I);
           CurCmd.RedirectOut := Tokens[I];
@@ -375,7 +375,7 @@ begin
       end
       else if Tok = OP_REDIR_IN then
       begin
-        if I + 1 < Length(Tokens) then
+        if (I + 1 < Length(Tokens)) and not Tokens[I + 1].StartsWith(#1) then
         begin
           Inc(I);
           CurCmd.RedirectIn := Tokens[I];

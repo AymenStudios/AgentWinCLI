@@ -12,7 +12,7 @@ uses
   Winapi.Windows, Winapi.Messages, Winapi.DwmApi, Winapi.UxTheme,
   Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Dialogs,
   Vcl.Grids, Vcl.Graphics, Vcl.CheckLst, Vcl.ComCtrls,
-  Vcl.Imaging.pngimage, Vcl.Imaging.jpeg,
+  Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Vcl.Imaging.GIFImg,
   uTypes, uConsole, uShell;
 
 const
@@ -147,8 +147,6 @@ begin
   Grid.Canvas.MoveTo(Rect.Left, Rect.Bottom - 1);
   Grid.Canvas.LineTo(Rect.Right, Rect.Bottom - 1);
 
-  Grid.Canvas.Font.Name := 'Segoe UI';
-  Grid.Canvas.Font.Size := 9;
   Grid.Canvas.Font.Color := FgCol;
   Txt := Grid.Cells[ACol, ARow];
   R := Rect;
@@ -184,7 +182,6 @@ var
   DarkVal: BOOL;
   CornerPref: DWORD;
   BorderCol: COLORREF;
-  HIco: HICON;
 begin
   Frm.Color := CLR_BG;
   Frm.Font.Name := 'Segoe UI';
@@ -192,9 +189,10 @@ begin
   Frm.Font.Color := CLR_TEXT;
   Frm.KeyPreview := True;
   Frm.OnKeyDown := ModernUx.OnFormKeyDown;
-  HIco := LoadIcon(HInstance, 'MAINICON');
-  if HIco <> 0 then
-    Frm.Icon.Handle := HIco;
+  try
+    Frm.Icon.LoadFromResourceName(HInstance, 'MAINICON');
+  except
+  end;
   Frm.HandleNeeded;
 
   DarkVal := True;
@@ -507,19 +505,51 @@ type
 
 procedure TLogTailController.OnTick(Sender: TObject);
 var
-  Sz: Int64;
+  FS: TFileStream;
+  Sz, Delta: Int64;
+  Buf: TBytes;
+  Chunk: string;
 begin
   if Paused or not TFile.Exists(FilePath) then Exit;
-  Sz := TFile.GetSize(FilePath);
-  if Sz <> LastSize then
-  begin
-    LastSize := Sz;
+  try
+    FS := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyNone);
     try
-      Memo.Text := TFile.ReadAllText(FilePath, TEncoding.UTF8);
-      Memo.SelStart := Length(Memo.Text);
-      SendMessage(Memo.Handle, EM_SCROLLCARET, 0, 0);
-    except
+      Sz := FS.Size;
+      if Sz = LastSize then Exit;
+      if (LastSize < 0) or (Sz < LastSize) then
+      begin
+        // Initial load or log truncated/rotated
+        LastSize := 0;
+        Memo.Clear;
+      end;
+      Delta := Sz - LastSize;
+      if Delta > 0 then
+      begin
+        // Cap single read to last 512 KB if initial file is huge
+        if (LastSize = 0) and (Delta > 512 * 1024) then
+        begin
+          FS.Position := Sz - 512 * 1024;
+          Delta := 512 * 1024;
+        end
+        else
+          FS.Position := LastSize;
+        SetLength(Buf, Integer(Delta));
+        var Got := FS.Read(Buf[0], Integer(Delta));
+        if Got > 0 then
+        begin
+          SetLength(Buf, Got);
+          Chunk := TEncoding.UTF8.GetString(Buf);
+          Memo.SelStart := Length(Memo.Text);
+          Memo.SelLength := 0;
+          Memo.SelText := Chunk;
+          SendMessage(Memo.Handle, EM_SCROLLCARET, 0, 0);
+        end;
+      end;
+      LastSize := Sz;
+    finally
+      FS.Free;
     end;
+  except
   end;
 end;
 
@@ -812,8 +842,8 @@ begin
       end;
       Exit(TCommandResult.Fail('Selection cancelled'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end
   else if Sub = 'open' then
@@ -982,19 +1012,26 @@ begin
   else if Sub = 'screenshot' then
   begin
     var OutPath := Ctx.ResolvePath(Args.FlagValue('out', 'o', 'screenshot.png'));
+    var OutDir := ExtractFileDir(OutPath);
+    if (OutDir <> '') and not TDirectory.Exists(OutDir) then
+      TDirectory.CreateDirectory(OutDir);
     var W := GetSystemMetrics(SM_CXSCREEN);
     var H := GetSystemMetrics(SM_CYSCREEN);
-    var ScreenDC := GetDC(0);
-    var Bmp := TBitmap.Create;
-    var Png := TPngImage.Create;
+    var ScreenDC: HDC := 0;
+    var Bmp: TBitmap := nil;
+    var Png: TPngImage := nil;
     try
-      Bmp.PixelFormat := pf32bit;
+      ScreenDC := GetDC(0);
+      if ScreenDC = 0 then Exit(TCommandResult.Fail('GetDC(0) failed'));
+      Bmp := TBitmap.Create;
+      Png := TPngImage.Create;
+      Bmp.PixelFormat := pf24bit;
       Bmp.SetSize(W, H);
       BitBlt(Bmp.Canvas.Handle, 0, 0, W, H, ScreenDC, 0, 0, SRCCOPY);
       Png.Assign(Bmp);
       Png.SaveToFile(OutPath);
     finally
-      ReleaseDC(0, ScreenDC);
+      if ScreenDC <> 0 then ReleaseDC(0, ScreenDC);
       Png.Free;
       Bmp.Free;
     end;
@@ -1435,8 +1472,8 @@ begin
       Frm.ShowModal;
       Exit(TCommandResult.Ok('Toast displayed.'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end
   else if Sub = 'dashboard' then
@@ -1471,8 +1508,8 @@ begin
       Frm.ShowModal;
       Exit(TCommandResult.Ok('Dashboard closed.'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end
   else if Sub = 'window' then
@@ -1683,6 +1720,7 @@ begin
         PopulateNode(nil, 'root', JVal);
         if TV.Items.Count > 0 then TV.Items[0].Expand(False);
       finally
+        PopulateNode := nil; // Break recursive anonymous-method capture cycle
         TV.Items.EndUpdate;
       end;
 
@@ -1734,8 +1772,8 @@ begin
       Frm.ShowModal;
       Exit(TCommandResult.Ok('Progress closed.'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end
   else if Sub = 'font' then
@@ -1847,8 +1885,8 @@ begin
       end;
       Exit(TCommandResult.Fail('Command palette cancelled'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end
   else if Sub = 'card' then
@@ -1923,7 +1961,9 @@ begin
 
       for var Entry in TabsSpec.Split(['|']) do
       begin
+        if Trim(Entry) = '' then Continue;
         var P := Entry.Split([':'], 2);
+        if Length(P) = 0 then Continue;
         var TabTitle := Trim(P[0]);
         var TabBody := '';
         if Length(P) >= 2 then TabBody := StringReplace(P[1], '\n', sLineBreak, [rfReplaceAll]);
@@ -2048,8 +2088,8 @@ begin
         Frm.ShowModal;
         Exit(TCommandResult.Ok(Format('Displayed %d JSON row(s) in interactive table.', [RowList.Count])));
       finally
-        Ctrl.Free;
         Frm.Free;
+        Ctrl.Free;
         RowList.Free;
         ColList.Free;
       end;
@@ -2060,13 +2100,13 @@ begin
   else if Sub = 'preview' then
   begin
     EnsureVclInit;
-    if Args.Count < 2 then Exit(TCommandResult.Fail('Usage: ui preview <image.png|jpg|bmp>'));
+    if Args.Count < 2 then Exit(TCommandResult.Fail('Usage: ui preview <image.png|jpg|bmp|gif> [--title=...]'));
     var ImgPath := Ctx.ResolvePath(Args.Positional(1));
     if not TFile.Exists(ImgPath) then Exit(TCommandResult.Fail('Image not found: ' + ImgPath));
 
     var Frm := TForm.CreateNew(nil);
     try
-      Frm.Caption := 'Preview: ' + ExtractFileName(ImgPath);
+      Frm.Caption := Args.FlagValue('title', 't', 'Preview: ' + ExtractFileName(ImgPath));
       Frm.Width := 920; Frm.Height := 640;
       Frm.Position := poScreenCenter;
       ApplyModernWindow(Frm, CLR_ACCENT);
@@ -2119,15 +2159,15 @@ begin
       Ctrl.OnTick(nil);
 
       var Tmr := TTimer.Create(Frm);
-      Tmr.Interval := 1000;
+      Tmr.Interval := Max(100, Args.FlagInt('interval', 'i', 500));
       Tmr.OnTimer := Ctrl.OnTick;
       Tmr.Enabled := True;
 
       Frm.ShowModal;
       Exit(TCommandResult.Ok('Log viewer closed.'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end
   else if (Sub = 'launcher') or (Sub = 'studio') then
@@ -2137,7 +2177,7 @@ begin
     var Ctrl := TLauncherController.Create;
     try
       Ctrl.Ctx := Ctx;
-      Frm.Caption := Format('%s Desktop Studio v%s — %s', [APP_NAME, APP_VERSION, APP_COMPANY]);
+      Frm.Caption := Args.FlagValue('title', 't', Format('%s Desktop Studio v%s — %s', [APP_NAME, APP_VERSION, APP_COMPANY]));
       Frm.Width := 1100; Frm.Height := 680;
       Frm.Position := poScreenCenter;
       ApplyModernWindow(Frm, CLR_ACCENT);
@@ -2187,8 +2227,8 @@ begin
       Frm.ShowModal;
       Exit(TCommandResult.Ok('Desktop Studio closed.'));
     finally
-      Ctrl.Free;
       Frm.Free;
+      Ctrl.Free;
     end;
   end;
 

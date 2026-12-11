@@ -42,67 +42,79 @@ begin
   Result := TPath.Combine(Dir, 'agent_brain.db');
 end;
 
+var
+  GInitializedBrainDbs: TDictionary<string, Boolean>;
+
 function OpenBrainConnection(Ctx: TExecContext; Args: TParsedArgs): TFDConnection;
 var
-  DbPath: string;
+  DbPath, NormPath: string;
 begin
   DbPath := GetBrainDbPath(Ctx, Args);
+  NormPath := LowerCase(TPath.GetFullPath(DbPath));
   Result := TFDConnection.Create(nil);
   try
     Result.LoginPrompt := False;
     Result.DriverName := 'SQLite';
     Result.Params.Values['Database'] := DbPath;
     Result.Params.Values['LockingMode'] := 'Normal';
+    Result.Params.Values['JournalMode'] := 'WAL';
+    Result.Params.Values['BusyTimeout'] := '5000';
     Result.Connected := True;
 
-    Result.ExecSQL('PRAGMA journal_mode=WAL;');
-    Result.ExecSQL(
-      'CREATE TABLE IF NOT EXISTS memories (' +
-      '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
-      '  namespace TEXT NOT NULL DEFAULT ''default'',' +
-      '  key TEXT NOT NULL,' +
-      '  content TEXT NOT NULL,' +
-      '  tags TEXT NOT NULL DEFAULT '''',' +
-      '  importance INTEGER NOT NULL DEFAULT 5,' +
-      '  access_count INTEGER NOT NULL DEFAULT 0,' +
-      '  created_at TEXT NOT NULL,' +
-      '  updated_at TEXT NOT NULL,' +
-      '  UNIQUE(namespace, key)' +
-      ');');
-    Result.ExecSQL('CREATE INDEX IF NOT EXISTS idx_mem_ns ON memories(namespace);');
+    if GInitializedBrainDbs = nil then
+      GInitializedBrainDbs := TDictionary<string, Boolean>.Create;
 
-    Result.ExecSQL(
-      'CREATE TABLE IF NOT EXISTS knowledge (' +
-      '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
-      '  topic TEXT NOT NULL DEFAULT ''general'',' +
-      '  title TEXT NOT NULL,' +
-      '  body TEXT NOT NULL,' +
-      '  source TEXT NOT NULL DEFAULT '''',' +
-      '  tags TEXT NOT NULL DEFAULT '''',' +
-      '  created_at TEXT NOT NULL' +
-      ');');
-    Result.ExecSQL('CREATE INDEX IF NOT EXISTS idx_kb_topic ON knowledge(topic);');
+    if not GInitializedBrainDbs.ContainsKey(NormPath) then
+    begin
+      Result.ExecSQL(
+        'CREATE TABLE IF NOT EXISTS memories (' +
+        '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
+        '  namespace TEXT NOT NULL DEFAULT ''default'',' +
+        '  key TEXT NOT NULL,' +
+        '  content TEXT NOT NULL,' +
+        '  tags TEXT NOT NULL DEFAULT '''',' +
+        '  importance INTEGER NOT NULL DEFAULT 5,' +
+        '  access_count INTEGER NOT NULL DEFAULT 0,' +
+        '  created_at TEXT NOT NULL,' +
+        '  updated_at TEXT NOT NULL,' +
+        '  UNIQUE(namespace, key)' +
+        ');');
+      Result.ExecSQL('CREATE INDEX IF NOT EXISTS idx_mem_ns ON memories(namespace);');
 
-    Result.ExecSQL(
-      'CREATE TABLE IF NOT EXISTS tasks (' +
-      '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
-      '  project TEXT NOT NULL DEFAULT ''default'',' +
-      '  title TEXT NOT NULL,' +
-      '  status TEXT NOT NULL DEFAULT ''todo'',' +
-      '  priority TEXT NOT NULL DEFAULT ''med'',' +
-      '  notes TEXT NOT NULL DEFAULT '''',' +
-      '  created_at TEXT NOT NULL,' +
-      '  updated_at TEXT NOT NULL' +
-      ');');
+      Result.ExecSQL(
+        'CREATE TABLE IF NOT EXISTS knowledge (' +
+        '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
+        '  topic TEXT NOT NULL DEFAULT ''general'',' +
+        '  title TEXT NOT NULL,' +
+        '  body TEXT NOT NULL,' +
+        '  source TEXT NOT NULL DEFAULT '''',' +
+        '  tags TEXT NOT NULL DEFAULT '''',' +
+        '  created_at TEXT NOT NULL' +
+        ');');
+      Result.ExecSQL('CREATE INDEX IF NOT EXISTS idx_kb_topic ON knowledge(topic);');
 
-    Result.ExecSQL(
-      'CREATE TABLE IF NOT EXISTS events (' +
-      '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
-      '  session_id TEXT NOT NULL DEFAULT ''default'',' +
-      '  kind TEXT NOT NULL DEFAULT ''note'',' +
-      '  content TEXT NOT NULL,' +
-      '  created_at TEXT NOT NULL' +
-      ');');
+      Result.ExecSQL(
+        'CREATE TABLE IF NOT EXISTS tasks (' +
+        '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
+        '  project TEXT NOT NULL DEFAULT ''default'',' +
+        '  title TEXT NOT NULL,' +
+        '  status TEXT NOT NULL DEFAULT ''todo'',' +
+        '  priority TEXT NOT NULL DEFAULT ''med'',' +
+        '  notes TEXT NOT NULL DEFAULT '''',' +
+        '  created_at TEXT NOT NULL,' +
+        '  updated_at TEXT NOT NULL' +
+        ');');
+
+      Result.ExecSQL(
+        'CREATE TABLE IF NOT EXISTS events (' +
+        '  id INTEGER PRIMARY KEY AUTOINCREMENT,' +
+        '  session_id TEXT NOT NULL DEFAULT ''default'',' +
+        '  kind TEXT NOT NULL DEFAULT ''note'',' +
+        '  content TEXT NOT NULL,' +
+        '  created_at TEXT NOT NULL' +
+        ');');
+      GInitializedBrainDbs.AddOrSetValue(NormPath, True);
+    end;
   except
     Result.Free;
     raise;
@@ -674,5 +686,10 @@ begin
   M.Usage := 'agent <status|log|history|context> [args...]';
   Reg.RegisterCommand(M, CmdAgent);
 end;
+
+initialization
+
+finalization
+  FreeAndNil(GInitializedBrainDbs);
 
 end.

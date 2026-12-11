@@ -33,7 +33,7 @@ implementation
 
 uses
   System.Classes, System.IOUtils, System.Generics.Collections, System.StrUtils,
-  Winapi.Windows, uConsole, uShell, uScript;
+  System.NetEncoding, Winapi.Windows, uConsole, uShell, uScript;
 
 constructor TMcpServer.Create(ACtx: TExecContext);
 begin
@@ -52,7 +52,7 @@ var
   HIn: THandle;
   MS: TMemoryStream;
   BytesRead: DWORD;
-  B: Byte;
+  StartPos, ScanPos, ChunkLen: Integer;
 begin
   Line := '';
   HIn := GetStdHandle(STD_INPUT_HANDLE);
@@ -74,11 +74,27 @@ begin
         FInLen := Integer(BytesRead);
       end;
 
-      B := FInBuf[FInPos];
-      Inc(FInPos);
-      if B = 10 then Break; // LF
-      if B <> 13 then MS.WriteBuffer(B, 1); // skip CR
+      // Bulk-scan buffer for LF (10) instead of 1-byte WriteBuffer per char
+      StartPos := FInPos;
+      ScanPos := FInPos;
+      while (ScanPos < FInLen) and (FInBuf[ScanPos] <> 10) do
+        Inc(ScanPos);
+
+      ChunkLen := ScanPos - StartPos;
+      if ChunkLen > 0 then
+        MS.WriteBuffer(FInBuf[StartPos], ChunkLen);
+
+      if ScanPos < FInLen then
+      begin
+        FInPos := ScanPos + 1; // consume LF
+        Break;
+      end;
+      FInPos := FInLen;
     end;
+
+    // Strip trailing CR if present
+    if (MS.Size > 0) and (PByte(MS.Memory)[MS.Size - 1] = 13) then
+      MS.SetSize(MS.Size - 1);
 
     if MS.Size > 0 then
     begin
@@ -103,13 +119,16 @@ procedure TMcpServer.SendResult(const IdVal: TObject; ResultObj: TObject);
 var
   Resp: TJSONObject;
 begin
+  // JSON-RPC 2.0: notifications (IdVal = nil) receive no response
+  if not (IdVal is TJSONValue) then
+  begin
+    ResultObj.Free;
+    Exit;
+  end;
   Resp := TJSONObject.Create;
   try
     Resp.AddPair('jsonrpc', '2.0');
-    if IdVal is TJSONValue then
-      Resp.AddPair('id', TJSONValue(IdVal).Clone as TJSONValue)
-    else
-      Resp.AddPair('id', TJSONNull.Create);
+    Resp.AddPair('id', TJSONValue(IdVal).Clone as TJSONValue);
     Resp.AddPair('result', ResultObj as TJSONValue);
     SendJson(Resp.ToJSON);
   finally
@@ -121,6 +140,9 @@ procedure TMcpServer.SendError(const IdVal: TObject; Code: Integer; const Msg: s
 var
   Resp, ErrObj: TJSONObject;
 begin
+  // JSON-RPC 2.0: only send error with null id for Parse Error (-32700)
+  if (not (IdVal is TJSONValue)) and (Code <> -32700) then
+    Exit;
   Resp := TJSONObject.Create;
   try
     Resp.AddPair('jsonrpc', '2.0');
@@ -461,7 +483,7 @@ begin
   end
   else if Uri.StartsWith('file:///', True) then
   begin
-    var LocalPath := StringReplace(Copy(Uri, 9, MaxInt), '/', '\', [rfReplaceAll]);
+    var LocalPath := StringReplace(TNetEncoding.URL.Decode(Copy(Uri, 9, MaxInt)), '/', '\', [rfReplaceAll]);
     if TFile.Exists(LocalPath) then
     begin
       MimeType := 'text/plain';
@@ -571,15 +593,22 @@ var
   JArgs: TJSONObject;
 
   function GetArg(const Key: string; const Default: string = ''): string;
+  var
+    V: TJSONValue;
   begin
-    if (JArgs <> nil) and JArgs.TryGetValue<string>(Key, Result) then
-      Exit;
+    if JArgs <> nil then
+    begin
+      V := JArgs.GetValue(Key);
+      if (V <> nil) and not (V is TJSONNull) then
+        Exit(V.Value);
+    end;
     Result := Default;
   end;
 
   function QuoteArg(const S: string): string;
   begin
-    Result := '"' + StringReplace(S, '"', '\"', [rfReplaceAll]) + '"';
+    // Single-quoted literal prevents $VAR/%ENV% expansion and trailing backslash issues
+    Result := '''' + StringReplace(S, '''', '''"''"''', [rfReplaceAll]) + '''';
   end;
 
   function BuildDbConnFlags: string;
@@ -771,6 +800,7 @@ begin
     ReqObj := TJSONObject(ReqVal);
     try
       IdVal := ReqObj.GetValue('id');
+      try
       if not ReqObj.TryGetValue<string>('method', Method) then
       begin
         if IdVal <> nil then
@@ -903,6 +933,11 @@ begin
       end
       else if IdVal <> nil then
         SendError(IdVal, -32601, 'Method not found: ' + Method);
+      except
+        on E: Exception do
+          if IdVal <> nil then
+            SendError(IdVal, -32603, 'Internal error: ' + E.Message);
+      end;
     finally
       ReqObj.Free;
     end;
@@ -988,7 +1023,11 @@ var
 begin
   Result := False;
   if not TFile.Exists(T.ConfigPath) then Exit;
-  JVal := TJSONObject.ParseJSONValue(TFile.ReadAllText(T.ConfigPath, TEncoding.UTF8));
+  try
+    JVal := TJSONObject.ParseJSONValue(TFile.ReadAllText(T.ConfigPath, TEncoding.UTF8));
+  except
+    Exit;
+  end;
   if JVal = nil then Exit;
   try
     if JVal is TJSONObject then
@@ -1030,6 +1069,7 @@ begin
 
     if not RootObj.TryGetValue<TJSONObject>(T.RootKey, ServersObj) then
     begin
+      RootObj.RemovePair(T.RootKey).Free;
       ServersObj := TJSONObject.Create;
       RootObj.AddPair(T.RootKey, ServersObj);
     end;

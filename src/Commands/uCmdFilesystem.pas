@@ -451,19 +451,24 @@ begin
 
   SB := TStringBuilder.Create;
   try
-    SB.AppendLine('Path:     ' + Target);
-    SB.AppendLine('Type:     ' + IfThen(IsDir, 'Directory', 'File'));
-    if not IsDir then
-      SB.AppendLine(Format('Size:     %s (%d bytes)', [FormatBytes(Size), Size]));
-    SB.AppendLine('Created:  ' + IsoTimestamp(Created));
-    SB.AppendLine('Modified: ' + IsoTimestamp(Modified));
-    if (not IsDir) and Args.HasFlag('hash') then
-    begin
-      var Sha := THashSHA2.GetHashStringFromFile(Target, THashSHA2.TSHA2Version.SHA256);
-      JObj.AddPair('sha256', Sha);
-      SB.AppendLine('SHA256:   ' + Sha);
+    try
+      SB.AppendLine('Path:     ' + Target);
+      SB.AppendLine('Type:     ' + IfThen(IsDir, 'Directory', 'File'));
+      if not IsDir then
+        SB.AppendLine(Format('Size:     %s (%d bytes)', [FormatBytes(Size), Size]));
+      SB.AppendLine('Created:  ' + IsoTimestamp(Created));
+      SB.AppendLine('Modified: ' + IsoTimestamp(Modified));
+      if (not IsDir) and Args.HasFlag('hash') then
+      begin
+        var Sha := THashSHA2.GetHashStringFromFile(Target, THashSHA2.TSHA2Version.SHA256);
+        JObj.AddPair('sha256', Sha);
+        SB.AppendLine('SHA256:   ' + Sha);
+      end;
+      Result := TCommandResult.Ok(SB.ToString, JObj);
+    except
+      JObj.Free;
+      raise;
     end;
-    Result := TCommandResult.Ok(SB.ToString, JObj);
   finally
     SB.Free;
   end;
@@ -501,12 +506,12 @@ begin
   else
     TFile.WriteAllText(Target, Content, TEncoding.UTF8);
 
+  var ByteLen := TEncoding.UTF8.GetByteCount(Content);
   JObj := TJSONObject.Create;
   JObj.AddPair('path', Target);
-  JObj.AddPair('bytes', TJSONNumber.Create(Length(TEncoding.UTF8.GetBytes(Content))));
+  JObj.AddPair('bytes', TJSONNumber.Create(ByteLen));
   JObj.AddPair('mode', IfThen(AppendMode, 'append', 'overwrite'));
-  Result := TCommandResult.Ok(Format('Wrote %d bytes to %s',
-    [Length(TEncoding.UTF8.GetBytes(Content)), Target]), JObj);
+  Result := TCommandResult.Ok(Format('Wrote %d bytes to %s', [ByteLen, Target]), JObj);
 end;
 
 function CmdEdit(Ctx: TExecContext; Args: TParsedArgs): TCommandResult;
@@ -554,9 +559,12 @@ begin
       for I := EndLine - 1 downto StartLine - 1 do
         Lines.Delete(I);
 
-      var NewLines := NewContent.Replace(#13#10, #10).Split([#10]);
-      for I := 0 to High(NewLines) do
-        Lines.Insert(StartLine - 1 + I, NewLines[I]);
+      if NewContent <> '' then
+      begin
+        var NewLines := NewContent.Replace(#13#10, #10).Split([#10]);
+        for I := 0 to High(NewLines) do
+          Lines.Insert(StartLine - 1 + I, NewLines[I]);
+      end;
 
       if not DryRun then
         Lines.SaveToFile(Target, TEncoding.UTF8);
@@ -916,12 +924,15 @@ begin
   Src := Ctx.ResolvePath(Args.Positional(0));
   Dest := Ctx.ResolvePath(Args.Positional(1));
 
+  if not TDirectory.Exists(Src) and not TFile.Exists(Src) then
+    Exit(TCommandResult.Fail('Source not found: ' + Src));
+
   if TFile.Exists(Dest) then
     TFile.Delete(Dest);
 
   if TDirectory.Exists(Src) then
     TZipFile.ZipDirectoryContents(Dest, Src)
-  else if TFile.Exists(Src) then
+  else
   begin
     Zip := TZipFile.Create;
     try
@@ -931,9 +942,7 @@ begin
     finally
       Zip.Free;
     end;
-  end
-  else
-    Exit(TCommandResult.Fail('Source not found: ' + Src));
+  end;
 
   JObj := TJSONObject.Create;
   JObj.AddPair('source', Src);
@@ -978,23 +987,33 @@ var
 
   function CalcDir(const Dir: string; out FileCount: Integer): Int64;
   var
-    F, D: string;
+    SR: TSearchRec;
     SubCnt: Integer;
+    FullPath: string;
   begin
     Result := 0;
     FileCount := 0;
+    if System.SysUtils.FindFirst(TPath.Combine(Dir, '*'), faAnyFile, SR) = 0 then
     try
-      for F in TDirectory.GetFiles(Dir) do
-      begin
-        Inc(Result, TFile.GetSize(F));
-        Inc(FileCount);
-      end;
-      for D in TDirectory.GetDirectories(Dir) do
-      begin
-        Inc(Result, CalcDir(D, SubCnt));
-        Inc(FileCount, SubCnt);
-      end;
-    except
+      repeat
+        var EntryName := string(SR.Name);
+        if (EntryName = '.') or (EntryName = '..') then Continue;
+        // Skip directory junctions/symlinks (FILE_ATTRIBUTE_REPARSE_POINT = $0400)
+        if (SR.Attr and $0400) <> 0 then Continue;
+        FullPath := TPath.Combine(Dir, EntryName);
+        if (SR.Attr and faDirectory) <> 0 then
+        begin
+          Inc(Result, CalcDir(FullPath, SubCnt));
+          Inc(FileCount, SubCnt);
+        end
+        else
+        begin
+          Inc(Result, SR.Size);
+          Inc(FileCount);
+        end;
+      until System.SysUtils.FindNext(SR) <> 0;
+    finally
+      System.SysUtils.FindClose(SR);
     end;
   end;
 
@@ -1221,19 +1240,50 @@ var
 
   procedure ProcessFile(const FilePath: string);
   var
-    Raw, Normalized, Updated: string;
+    Raw, Updated, FileExt: string;
     HasCrLf, HasLfOnly: Boolean;
     JItem: TJSONObject;
+    I: Integer;
+    SniffBuf: array[0..4095] of Byte;
+    FS: TFileStream;
+    ReadCnt: Integer;
   begin
-    if (ExtFilter <> '') and not SameText(ExtractFileExt(FilePath), ExtFilter) then Exit;
+    FileExt := LowerCase(ExtractFileExt(FilePath));
+    if (ExtFilter <> '') and not SameText(FileExt, ExtFilter) then Exit;
+    // Never touch known binary files or files > 10 MB
+    if (FileExt = '.exe') or (FileExt = '.dll') or (FileExt = '.dcu') or (FileExt = '.bpl') or
+       (FileExt = '.dcp') or (FileExt = '.res') or (FileExt = '.ico') or (FileExt = '.png') or
+       (FileExt = '.jpg') or (FileExt = '.jpeg') or (FileExt = '.gif') or (FileExt = '.bmp') or
+       (FileExt = '.zip') or (FileExt = '.7z') or (FileExt = '.pdf') or (FileExt = '.db') or
+       (FileExt = '.sqlite') or (FileExt = '.lib') or (FileExt = '.obj') or (FileExt = '.rsm') then
+      Exit;
     try
+      if TFile.GetSize(FilePath) > 10 * 1024 * 1024 then Exit;
+      FS := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyNone);
+      try
+        ReadCnt := FS.Read(SniffBuf[0], SizeOf(SniffBuf));
+        for I := 0 to ReadCnt - 1 do
+          if SniffBuf[I] = 0 then Exit; // Binary file (contains NUL byte)
+      finally
+        FS.Free;
+      end;
       Raw := TFile.ReadAllText(FilePath, TEncoding.UTF8);
     except
       Exit;
     end;
-    HasCrLf := Pos(#13#10, Raw) > 0;
-    Normalized := StringReplace(Raw, #13#10, '', [rfReplaceAll]);
-    HasLfOnly := Pos(#10, Normalized) > 0;
+    HasCrLf := False;
+    HasLfOnly := False;
+    for I := 1 to Length(Raw) do
+    begin
+      if Raw[I] = #10 then
+      begin
+        if (I > 1) and (Raw[I - 1] = #13) then
+          HasCrLf := True
+        else
+          HasLfOnly := True;
+        if HasCrLf and HasLfOnly then Break;
+      end;
+    end;
 
     var Detected := 'none';
     if HasCrLf and HasLfOnly then Detected := 'mixed'

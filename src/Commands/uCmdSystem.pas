@@ -501,12 +501,21 @@ begin
       if HData = 0 then
         Exit(TCommandResult.Fail('GlobalAlloc failed'));
       PData := GlobalLock(HData);
+      if PData = nil then
+      begin
+        GlobalFree(HData);
+        Exit(TCommandResult.Fail('GlobalLock failed'));
+      end;
       try
         Move(PChar(Text)^, PData^, SizeBytes);
       finally
         GlobalUnlock(HData);
       end;
-      SetClipboardData(CF_UNICODETEXT, HData);
+      if SetClipboardData(CF_UNICODETEXT, HData) = 0 then
+      begin
+        GlobalFree(HData);
+        Exit(TCommandResult.Fail('SetClipboardData failed'));
+      end;
     finally
       CloseClipboard;
     end;
