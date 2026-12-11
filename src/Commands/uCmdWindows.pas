@@ -345,6 +345,54 @@ end;
 
 { --- HTTP Client & Network --- }
 
+type
+  TDownloadProgress = class
+  public
+    StartTick: UInt64;
+    LastTick: UInt64;
+    Quiet: Boolean;
+    Aborted: Boolean;
+    procedure OnReceiveData(const Sender: TObject; AContentLength, AReadCount: Int64; var AAbort: Boolean);
+  end;
+
+procedure TDownloadProgress.OnReceiveData(const Sender: TObject; AContentLength, AReadCount: Int64;
+  var AAbort: Boolean);
+var
+  NowTick: UInt64;
+  Pct, Filled: Integer;
+  ElapsedSec, Speed: Double;
+  Bar: string;
+begin
+  if TConsoleHelper.CtrlCPressed then
+  begin
+    AAbort := True;
+    Aborted := True;
+    Exit;
+  end;
+  if Quiet then Exit;
+  NowTick := GetTickCount64;
+  if (NowTick - LastTick < 120) and ((AContentLength <= 0) or (AReadCount < AContentLength)) then
+    Exit;
+  LastTick := NowTick;
+
+  ElapsedSec := (NowTick - StartTick) / 1000.0;
+  if ElapsedSec < 0.05 then ElapsedSec := 0.05;
+  Speed := AReadCount / ElapsedSec;
+
+  if AContentLength > 0 then
+  begin
+    Pct := Round((AReadCount / AContentLength) * 100.0);
+    if Pct > 100 then Pct := 100;
+    Filled := (Pct * 24) div 100;
+    Bar := StringOfChar('#', Filled) + StringOfChar('-', 24 - Filled);
+    TConsoleHelper.WriteOut(Format(#13'  [%s] %3d%%  %s / %s  (%s/s)   ',
+      [Bar, Pct, FormatBytes(AReadCount), FormatBytes(AContentLength), FormatBytes(Round(Speed))]));
+  end
+  else
+    TConsoleHelper.WriteOut(Format(#13'  Downloaded %s  (%s/s)   ',
+      [FormatBytes(AReadCount), FormatBytes(Round(Speed))]));
+end;
+
 function CmdHttp(Ctx: TExecContext; Args: TParsedArgs): TCommandResult;
 var
   Method, Url, BodyStr, OutFile, ContentType: string;
@@ -739,11 +787,21 @@ begin
     var Client := THTTPClient.Create;
     try
       Client.UserAgent := APP_NAME + '/' + APP_VERSION;
+      Client.ResponseTimeout := 300000;
+      Client.AutomaticDecompression := [];
+      var Prog := TDownloadProgress.Create;
+      Prog.StartTick := GetTickCount64;
+      Prog.LastTick := 0;
+      Prog.Quiet := Ctx.Quiet or (Ctx.Format = ofJson) or (Ctx.Format = ofNdJson);
+      Client.OnReceiveData := Prog.OnReceiveData;
       var FS := TFileStream.Create(FullOut, fmCreate);
       var Resp: IHTTPResponse;
       try
         try
           Resp := Client.Get(Url, FS);
+          if not Prog.Quiet then TConsoleHelper.WriteOutLn;
+          if Prog.Aborted then
+            raise Exception.Create('Download cancelled by user (Ctrl+C)');
         except
           FS.Free;
           FS := nil;
@@ -751,6 +809,8 @@ begin
           raise;
         end;
       finally
+        Client.OnReceiveData := nil;
+        Prog.Free;
         FS.Free;
       end;
       var Sz := TFile.GetSize(FullOut);
@@ -1121,10 +1181,20 @@ begin
       begin
         var TempPath := TPath.Combine(TPath.GetTempPath, InstallerName);
         TConsoleHelper.WriteOutLn(Format('Downloading %s (v%s)...', [InstallerName, LatestVer]));
+        Client.ResponseTimeout := 300000;
+        Client.AutomaticDecompression := [];
+        var Prog := TDownloadProgress.Create;
+        Prog.StartTick := GetTickCount64;
+        Prog.LastTick := 0;
+        Prog.Quiet := Ctx.Quiet or (Ctx.Format = ofJson) or (Ctx.Format = ofNdJson);
+        Client.OnReceiveData := Prog.OnReceiveData;
         var FS := TFileStream.Create(TempPath, fmCreate);
         try
           try
             var DlResp := Client.Get(InstallerUrl, FS);
+            if not Prog.Quiet then TConsoleHelper.WriteOutLn;
+            if Prog.Aborted then
+              raise Exception.Create('Download cancelled by user (Ctrl+C)');
             if DlResp.StatusCode <> 200 then
               raise Exception.CreateFmt('Download failed with HTTP %d', [DlResp.StatusCode]);
           except
@@ -1134,6 +1204,8 @@ begin
             raise;
           end;
         finally
+          Client.OnReceiveData := nil;
+          Prog.Free;
           FS.Free;
         end;
 
@@ -1161,10 +1233,20 @@ begin
         var NewExe := CurExe + '.new';
         var OldExe := CurExe + '.old';
         TConsoleHelper.WriteOutLn(Format('Downloading portable %s (v%s)...', [PortableName, LatestVer]));
+        Client.ResponseTimeout := 300000;
+        Client.AutomaticDecompression := [];
+        var Prog := TDownloadProgress.Create;
+        Prog.StartTick := GetTickCount64;
+        Prog.LastTick := 0;
+        Prog.Quiet := Ctx.Quiet or (Ctx.Format = ofJson) or (Ctx.Format = ofNdJson);
+        Client.OnReceiveData := Prog.OnReceiveData;
         var FS := TFileStream.Create(NewExe, fmCreate);
         try
           try
             var DlResp := Client.Get(PortableUrl, FS);
+            if not Prog.Quiet then TConsoleHelper.WriteOutLn;
+            if Prog.Aborted then
+              raise Exception.Create('Download cancelled by user (Ctrl+C)');
             if DlResp.StatusCode <> 200 then
               raise Exception.CreateFmt('Download failed with HTTP %d', [DlResp.StatusCode]);
           except
@@ -1174,6 +1256,8 @@ begin
             raise;
           end;
         finally
+          Client.OnReceiveData := nil;
+          Prog.Free;
           FS.Free;
         end;
 
