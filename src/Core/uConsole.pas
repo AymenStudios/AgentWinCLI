@@ -22,12 +22,16 @@ type
   private
     class var FColorEnabled: Boolean;
     class var FStdoutRedirected: Boolean;
+    class var FInteractiveShell: Boolean;
+    class var FCtrlCPressed: Boolean;
     class procedure WriteAllBytes(Handle: THandle; const Bytes: TBytes);
   public
     class procedure InitConsole;
     class function IsStdoutRedirected: Boolean;
     class function IsStdinRedirected: Boolean;
     class function ReadAllStdin: string;
+    class function ReadInteractiveLine(out Line: string; out WasCtrlC: Boolean): Boolean;
+    class function ConsumeCtrlC: Boolean;
     class procedure ClearScreen;
 
     class function Colorize(const Text, AnsiCode: string; NoColor: Boolean = False): string;
@@ -41,6 +45,8 @@ type
       NoColor: Boolean = False; PrettyJson: Boolean = True): string;
 
     class property ColorEnabled: Boolean read FColorEnabled write FColorEnabled;
+    class property InteractiveShell: Boolean read FInteractiveShell write FInteractiveShell;
+    class property CtrlCPressed: Boolean read FCtrlCPressed write FCtrlCPressed;
   end;
 
 implementation
@@ -51,6 +57,21 @@ uses
 const
   ENABLE_VIRTUAL_TERMINAL_PROCESSING = $0004;
 
+function ConsoleCtrlHandler(CtrlType: DWORD): BOOL; stdcall;
+begin
+  if (CtrlType = CTRL_C_EVENT) or (CtrlType = CTRL_BREAK_EVENT) then
+  begin
+    TConsoleHelper.CtrlCPressed := True;
+    if TConsoleHelper.InteractiveShell then
+    begin
+      // Absorb Ctrl+C in interactive REPL so awcli stays alive while child processes stop
+      Result := True;
+      Exit;
+    end;
+  end;
+  Result := False;
+end;
+
 class procedure TConsoleHelper.InitConsole;
 var
   HOut: THandle;
@@ -58,6 +79,7 @@ var
 begin
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
+  SetConsoleCtrlHandler(@ConsoleCtrlHandler, True);
 
   FColorEnabled := False;
   FStdoutRedirected := True;
@@ -67,6 +89,71 @@ begin
     FStdoutRedirected := False;
     if SetConsoleMode(HOut, Mode or ENABLE_VIRTUAL_TERMINAL_PROCESSING) then
       FColorEnabled := True;
+  end;
+end;
+
+class function TConsoleHelper.ConsumeCtrlC: Boolean;
+begin
+  Result := FCtrlCPressed;
+  FCtrlCPressed := False;
+end;
+
+class function TConsoleHelper.ReadInteractiveLine(out Line: string;
+  out WasCtrlC: Boolean): Boolean;
+var
+  HIn: THandle;
+  Mode: DWORD;
+  Buf: array[0..1023] of WideChar;
+  CharsRead: DWORD;
+  SB: TStringBuilder;
+  Chunk: string;
+begin
+  Line := '';
+  WasCtrlC := False;
+  HIn := GetStdHandle(STD_INPUT_HANDLE);
+
+  // If stdin is piped (e.g., VS Code debugger or redirected script), use standard ReadLn
+  if (HIn = INVALID_HANDLE_VALUE) or not GetConsoleMode(HIn, Mode) then
+  begin
+    if Eof(Input) then Exit(False);
+    ReadLn(Line);
+    Exit(True);
+  end;
+
+  SB := TStringBuilder.Create;
+  try
+    while True do
+    begin
+      CharsRead := 0;
+      if not ReadConsoleW(HIn, @Buf[0], Length(Buf), CharsRead, nil) then
+      begin
+        if (GetLastError = ERROR_OPERATION_ABORTED) or ConsumeCtrlC then
+        begin
+          WasCtrlC := True;
+          Exit(True);
+        end;
+        Exit(False);
+      end;
+
+      if CharsRead = 0 then
+      begin
+        if ConsumeCtrlC then
+        begin
+          WasCtrlC := True;
+          Exit(True);
+        end;
+        Exit(False);
+      end;
+
+      SetString(Chunk, PWideChar(@Buf[0]), Integer(CharsRead));
+      SB.Append(Chunk);
+      if Pos(#10, Chunk) > 0 then
+        Break;
+    end;
+    Line := SB.ToString.TrimRight([#13, #10]);
+    Result := True;
+  finally
+    SB.Free;
   end;
 end;
 

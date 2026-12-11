@@ -884,6 +884,7 @@ var
   BlockDepth: Integer;
 begin
   Ctx.Interactive := True;
+  TConsoleHelper.InteractiveShell := True;
   TConsoleHelper.WriteOutLn(
     TConsoleHelper.Colorize(Format('%s v%s', [APP_NAME, APP_VERSION]), ANSI_BOLD + ANSI_CYAN, Ctx.NoColor) +
     ' — Universal Windows Shell, Scripting, DB & AI Agent Platform');
@@ -897,6 +898,7 @@ begin
     BlockDepth := 0;
     while not Ctx.ShouldExit do
     begin
+      TConsoleHelper.ConsumeCtrlC;
       if BlockDepth = 0 then
         Prompt :=
           TConsoleHelper.Colorize('awcli', ANSI_BOLD + ANSI_GREEN, Ctx.NoColor) + ' ' +
@@ -906,9 +908,16 @@ begin
         Prompt := TConsoleHelper.Colorize('... > ', ANSI_BOLD + ANSI_YELLOW, Ctx.NoColor);
       TConsoleHelper.WriteOut(Prompt);
 
-      if Eof(Input) then
+      var WasCtrlC: Boolean := False;
+      if not TConsoleHelper.ReadInteractiveLine(Line, WasCtrlC) then
         Break;
-      ReadLn(Line);
+      if WasCtrlC then
+      begin
+        BlockBuf.Clear;
+        BlockDepth := 0;
+        TConsoleHelper.WriteOutLn('^C');
+        Continue;
+      end;
       Line := Trim(Line);
       if (Line = '') and (BlockDepth = 0) then
         Continue;
@@ -940,6 +949,7 @@ begin
       Res.FreeData;
     end;
   finally
+    TConsoleHelper.InteractiveShell := False;
     BlockBuf.Free;
   end;
 end;
