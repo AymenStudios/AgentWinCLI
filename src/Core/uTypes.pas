@@ -8,9 +8,10 @@ uses
 const
   APP_NAME    = 'AgentWinCLI';
   APP_CMD     = 'awcli';
-  APP_VERSION = '1.0.1';
+  APP_VERSION = '1.0.2';
   APP_AUTHOR  = 'Aymen Abdelouahab';
   APP_COMPANY = 'Atlasco Polytechnology';
+  APP_GITHUB_REPO = 'AymenStudios/AgentWinCLI';
 
 type
   TOutputFormat = (ofAuto, ofPlain, ofTable, ofJson, ofNdJson);

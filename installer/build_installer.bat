@@ -39,5 +39,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo Installer created in dist\AgentWinCLI-Setup-1.0.1-x64.exe
+echo Installer created in dist\AgentWinCLI-Setup-1.0.2-x64.exe
 endlocal

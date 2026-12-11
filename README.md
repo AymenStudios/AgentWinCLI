@@ -9,7 +9,7 @@ A native Windows CLI power tool, standalone shell, `.awsh` scripting engine, Fir
 ## Highlights
 
 - **Single Native Executable**: Zero external runtimes (no Node, Python, .NET, or Electron required). Compiled with Delphi 12 Athens RTL, VCL, WinAPI, and FireDAC (Win64 / Win32).
-- **Full Standalone Shell & `.awsh` Language**: Interactive multi-line REPL, single-shot CLI, script runner (`-f`), inline scripts (`-e`), and command strings (`-c`) with pipes (`|`), chaining (`&&`, `||`, `;`), redirection (`>`, `>>`, `<`, `2>&1`), `$VAR`/`%VAR%` expansion, aliases, and native `CreateProcessW` execution.
+- **Full Standalone Shell & `.awsh` Language**: Interactive multi-line REPL, single-shot CLI, script runner (`-f`), inline scripts (`-e`), and command strings (`-c`) with pipes (`|`), chaining (`&&`, `||`, `;`), redirection (`>`, `>>`, `<`, `2>&1`), `$VAR`/`%VAR%` expansion, aliases, native `CreateProcessW` TTY passthrough, and **automatic PowerShell passthrough** (paste any `Get-*`/`Invoke-*`, `irm ... | iex`, `$env:...`, or `ps: <cmd>` directly — prefers `pwsh`, falls back to `powershell`).
 - **AI-Agent & MCP Native**:
   - Append `--json` or `--ndjson` to **any** command for deterministic structured JSON (`{ ok, exitCode, data, error }`).
   - Run `awcli help --json` for self-describing JSON tool schemas.
@@ -199,6 +199,7 @@ awcli mcp
 | `http [get\|post\|put\|delete\|head] <url> [--body="..."] [--out=file]` | Native HTTP client & file downloader |
 | `net <ports\|dns\|ip\|tcping\|scan\|ping\|download\|serve>` | Listening ports, DNS/IP, TCP latency, port scan, ping, verified download, static HTTP dev server |
 | `terminal <install\|uninstall\|status> [--all-users]` | Install or remove the **AgentWinCLI (awcli)** profile in Windows Terminal |
+| `update <check\|install\|notes> [--portable] [--silent] [--force]` | Check for and install AgentWinCLI updates directly from GitHub Releases |
 | `env` / `path [--add=dir]` / `which <cmd>` / `clip <get\|set>` | Environment, PATH, executable lookup, and clipboard |
 | `exec <program> [args...] [--timeout=ms]` | Direct external process execution without CMD/PowerShell |
 | `help [cmd] [--json]`, `alias`, `history`, `echo`, `clear`, `sleep`, `version`, `exit` | Shell built-ins |

@@ -10,7 +10,7 @@ uses
   System.SysUtils, System.Classes, System.IOUtils, System.JSON,
   System.Generics.Collections, System.StrUtils, System.Win.Registry,
   System.Net.HttpClient, System.Net.URLClient, System.NetConsts, System.NetEncoding, System.Hash,
-  Winapi.Windows, Winapi.WinSvc, Winapi.Winsock2,
+  Winapi.Windows, Winapi.WinSvc, Winapi.Winsock2, Winapi.ShellAPI,
   uTypes, uConsole, uShell;
 
 { --- Registry Helpers --- }
@@ -946,6 +946,265 @@ begin
   Result := TCommandResult.Fail('Usage: terminal <install|uninstall|status> [--all-users]');
 end;
 
+{ --- GitHub Self-Update (update check|install|notes) --- }
+
+function NormalizeSemVer(const S: string): string;
+var
+  DashPos: Integer;
+begin
+  Result := Trim(S);
+  if Result.StartsWith('v', True) then
+    Delete(Result, 1, 1);
+  DashPos := Pos('-', Result);
+  if DashPos > 0 then
+    Result := Copy(Result, 1, DashPos - 1);
+end;
+
+function CompareSemVer(const A, B: string): Integer;
+var
+  PA, PB: TArray<string>;
+  I, VA, VB, MaxLen: Integer;
+begin
+  PA := NormalizeSemVer(A).Split(['.']);
+  PB := NormalizeSemVer(B).Split(['.']);
+  MaxLen := Length(PA);
+  if Length(PB) > MaxLen then MaxLen := Length(PB);
+  for I := 0 to MaxLen - 1 do
+  begin
+    if I < Length(PA) then VA := StrToIntDef(PA[I], 0) else VA := 0;
+    if I < Length(PB) then VB := StrToIntDef(PB[I], 0) else VB := 0;
+    if VA < VB then Exit(-1);
+    if VA > VB then Exit(1);
+  end;
+  Result := 0;
+end;
+
+function CmdUpdate(Ctx: TExecContext; Args: TParsedArgs): TCommandResult;
+var
+  Sub, Repo, ApiUrl, BodyText: string;
+  Client: THTTPClient;
+  Resp: IHTTPResponse;
+  Headers: TNetHeaders;
+  JVal: TJSONValue;
+  JRel, JOut: TJSONObject;
+  TagName, LatestVer, RelName, RelUrl, PublishedAt, RelNotes: string;
+  InstallerUrl, InstallerName, PortableUrl, PortableName: string;
+  AssetsArr: TJSONArray;
+  UpdateAvail: Boolean;
+begin
+  Sub := LowerCase(Args.Positional(0, 'check'));
+  if not MatchText(Sub, ['check', 'install', 'notes', 'status']) then
+    Exit(TCommandResult.Fail('Usage: update <check|install|notes> [--repo=owner/repo] [--force] [--portable] [--silent]'));
+
+  Repo := Args.FlagValue('repo', 'r', '');
+  if Repo = '' then Repo := Trim(Ctx.GetVar('AWCLI_UPDATE_REPO'));
+  if Repo = '' then Repo := Trim(GetEnvironmentVariable('AWCLI_UPDATE_REPO'));
+  if Repo = '' then Repo := APP_GITHUB_REPO;
+
+  ApiUrl := Format('https://api.github.com/repos/%s/releases/latest', [Repo]);
+
+  Client := THTTPClient.Create;
+  try
+    Client.UserAgent := APP_NAME + '/' + APP_VERSION;
+    Client.ConnectionTimeout := 15000;
+    Client.ResponseTimeout := 30000;
+    Client.HandleRedirects := True;
+    Headers := [TNetHeader.Create('Accept', 'application/vnd.github+json')];
+
+    try
+      Resp := Client.Get(ApiUrl, nil, Headers);
+    except
+      on E: Exception do
+        Exit(TCommandResult.Fail('Failed to reach GitHub API: ' + E.Message));
+    end;
+
+    if Resp.StatusCode <> 200 then
+      Exit(TCommandResult.Fail(Format('GitHub API returned HTTP %d for %s', [Resp.StatusCode, Repo])));
+
+    BodyText := Resp.ContentAsString(TEncoding.UTF8);
+    JVal := TJSONObject.ParseJSONValue(BodyText);
+    if (JVal = nil) or not (JVal is TJSONObject) then
+    begin
+      JVal.Free;
+      Exit(TCommandResult.Fail('Invalid JSON response from GitHub API'));
+    end;
+
+    try
+      JRel := TJSONObject(JVal);
+      TagName := ''; JRel.TryGetValue<string>('tag_name', TagName);
+      RelName := ''; JRel.TryGetValue<string>('name', RelName);
+      RelUrl := ''; JRel.TryGetValue<string>('html_url', RelUrl);
+      PublishedAt := ''; JRel.TryGetValue<string>('published_at', PublishedAt);
+      RelNotes := ''; JRel.TryGetValue<string>('body', RelNotes);
+      LatestVer := NormalizeSemVer(TagName);
+
+      InstallerUrl := ''; InstallerName := '';
+      PortableUrl := ''; PortableName := '';
+      if JRel.TryGetValue<TJSONArray>('assets', AssetsArr) then
+      begin
+        for var AVal in AssetsArr do
+        begin
+          if not (AVal is TJSONObject) then Continue;
+          var AObj := TJSONObject(AVal);
+          var AName := ''; var AUrl := '';
+          AObj.TryGetValue<string>('name', AName);
+          AObj.TryGetValue<string>('browser_download_url', AUrl);
+          if AName.EndsWith('.exe', True) then
+          begin
+            if Pos('setup', LowerCase(AName)) > 0 then
+            begin
+              InstallerName := AName;
+              InstallerUrl := AUrl;
+            end
+            else if SameText(AName, 'AgentWinCLI.exe') or SameText(AName, 'awcli.exe') then
+            begin
+              PortableName := AName;
+              PortableUrl := AUrl;
+            end;
+          end;
+        end;
+      end;
+
+      UpdateAvail := CompareSemVer(APP_VERSION, LatestVer) < 0;
+
+      if Sub = 'notes' then
+      begin
+        JOut := TJSONObject.Create;
+        JOut.AddPair('version', LatestVer);
+        JOut.AddPair('releaseUrl', RelUrl);
+        JOut.AddPair('notes', RelNotes);
+        Exit(TCommandResult.Ok(Format('# %s (%s)' + sLineBreak + '%s', [RelName, TagName, RelNotes]), JOut));
+      end;
+
+      if (Sub = 'check') or (Sub = 'status') then
+      begin
+        JOut := TJSONObject.Create;
+        JOut.AddPair('repo', Repo);
+        JOut.AddPair('currentVersion', APP_VERSION);
+        JOut.AddPair('latestVersion', LatestVer);
+        JOut.AddPair('tag', TagName);
+        JOut.AddPair('updateAvailable', TJSONBool.Create(UpdateAvail));
+        JOut.AddPair('publishedAt', PublishedAt);
+        JOut.AddPair('releaseUrl', RelUrl);
+        JOut.AddPair('installerAsset', InstallerName);
+        JOut.AddPair('installerUrl', InstallerUrl);
+        JOut.AddPair('portableAsset', PortableName);
+        JOut.AddPair('portableUrl', PortableUrl);
+
+        var StatusLine: string;
+        if UpdateAvail then
+          StatusLine := Format('Update available: v%s -> v%s (%s)' + sLineBreak +
+            'Release: %s' + sLineBreak +
+            'Run `awcli update install` to upgrade.',
+            [APP_VERSION, LatestVer, PublishedAt, RelUrl])
+        else
+          StatusLine := Format('%s is up to date (v%s). Latest release: %s (%s)',
+            [APP_NAME, APP_VERSION, TagName, RelUrl]);
+        Exit(TCommandResult.Ok(StatusLine, JOut));
+      end;
+
+      // Sub = 'install'
+      var Force := Args.HasFlag('force', 'f');
+      var UsePortable := Args.HasFlag('portable', 'p') or (InstallerUrl = '');
+      var Silent := Args.HasFlag('silent', 's');
+
+      if (not UpdateAvail) and (not Force) then
+      begin
+        JOut := TJSONObject.Create;
+        JOut.AddPair('updated', TJSONBool.Create(False));
+        JOut.AddPair('currentVersion', APP_VERSION);
+        JOut.AddPair('latestVersion', LatestVer);
+        Exit(TCommandResult.Ok(Format('Already up to date (v%s). Pass --force to reinstall.', [APP_VERSION]), JOut));
+      end;
+
+      if (not UsePortable) and (InstallerUrl <> '') then
+      begin
+        var TempPath := TPath.Combine(TPath.GetTempPath, InstallerName);
+        TConsoleHelper.WriteOutLn(Format('Downloading %s (v%s)...', [InstallerName, LatestVer]));
+        var FS := TFileStream.Create(TempPath, fmCreate);
+        try
+          try
+            var DlResp := Client.Get(InstallerUrl, FS);
+            if DlResp.StatusCode <> 200 then
+              raise Exception.CreateFmt('Download failed with HTTP %d', [DlResp.StatusCode]);
+          except
+            FS.Free;
+            FS := nil;
+            if TFile.Exists(TempPath) then TFile.Delete(TempPath);
+            raise;
+          end;
+        finally
+          FS.Free;
+        end;
+
+        var Sha := THashSHA2.GetHashStringFromFile(TempPath, THashSHA2.TSHA2Version.SHA256);
+        var InstParams := '';
+        if Silent then
+          InstParams := '/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS';
+
+        var ExecRes := ShellExecuteW(0, 'open', PChar(TempPath), PChar(InstParams), nil, SW_SHOWNORMAL);
+        if ExecRes <= 32 then
+          Exit(TCommandResult.Fail(Format('Downloaded installer to %s, but failed to launch (code %d).', [TempPath, ExecRes])));
+
+        Ctx.ShouldExit := True; // Release exe lock for Inno Setup
+        JOut := TJSONObject.Create;
+        JOut.AddPair('updated', TJSONBool.Create(True));
+        JOut.AddPair('mode', 'installer');
+        JOut.AddPair('version', LatestVer);
+        JOut.AddPair('installerPath', TempPath);
+        JOut.AddPair('sha256', Sha);
+        Exit(TCommandResult.Ok(Format('Launched installer %s (SHA256: %s).', [TempPath, Sha]), JOut));
+      end
+      else if PortableUrl <> '' then
+      begin
+        var CurExe := ParamStr(0);
+        var NewExe := CurExe + '.new';
+        var OldExe := CurExe + '.old';
+        TConsoleHelper.WriteOutLn(Format('Downloading portable %s (v%s)...', [PortableName, LatestVer]));
+        var FS := TFileStream.Create(NewExe, fmCreate);
+        try
+          try
+            var DlResp := Client.Get(PortableUrl, FS);
+            if DlResp.StatusCode <> 200 then
+              raise Exception.CreateFmt('Download failed with HTTP %d', [DlResp.StatusCode]);
+          except
+            FS.Free;
+            FS := nil;
+            if TFile.Exists(NewExe) then TFile.Delete(NewExe);
+            raise;
+          end;
+        finally
+          FS.Free;
+        end;
+
+        if TFile.Exists(OldExe) then
+          try TFile.Delete(OldExe); except end;
+        if not RenameFile(CurExe, OldExe) then
+          Exit(TCommandResult.Fail('Could not rename running executable (try running without --portable or as Admin).'));
+        if not RenameFile(NewExe, CurExe) then
+        begin
+          RenameFile(OldExe, CurExe);
+          Exit(TCommandResult.Fail('Could not swap new executable into place.'));
+        end;
+        MoveFileExW(PChar(OldExe), nil, MOVEFILE_DELAY_UNTIL_REBOOT);
+
+        JOut := TJSONObject.Create;
+        JOut.AddPair('updated', TJSONBool.Create(True));
+        JOut.AddPair('mode', 'portable');
+        JOut.AddPair('version', LatestVer);
+        JOut.AddPair('path', CurExe);
+        Exit(TCommandResult.Ok(Format('Updated %s to v%s! Restart awcli to use the new version.', [CurExe, LatestVer]), JOut));
+      end
+      else
+        Exit(TCommandResult.Fail(Format('Release %s has no Windows .exe assets. Visit %s', [TagName, RelUrl])));
+    finally
+      JVal.Free;
+    end;
+  finally
+    Client.Free;
+  end;
+end;
+
 procedure RegisterWindowsCommands;
 var
   Reg: TCommandRegistry;
@@ -983,6 +1242,12 @@ begin
   M.Summary := 'Install, remove, or check the AgentWinCLI profile in Windows Terminal';
   M.Usage := 'terminal <install|uninstall|status> [--all-users]';
   Reg.RegisterCommand(M, CmdTerminal);
+
+  M := Default(TCommandMeta);
+  M.Name := 'update'; M.Category := 'windows';
+  M.Summary := 'Check for and install AgentWinCLI updates directly from GitHub Releases';
+  M.Usage := 'update [check|install|notes] [--repo=AymenStudios/AgentWinCLI] [--force] [--portable] [--silent]';
+  Reg.RegisterCommand(M, CmdUpdate);
 end;
 
 end.

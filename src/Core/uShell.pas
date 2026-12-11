@@ -21,6 +21,10 @@ type
       out LocalFormat: TOutputFormat; out LocalNoColor: Boolean): TArray<string>;
     class function QuoteWinArg(const Arg: string): string;
     class function ResolveExecutable(Ctx: TExecContext; const Name: string): string;
+    class function IsPowerShellCommand(Ctx: TExecContext; const Line: string;
+      out PsCmd: string): Boolean;
+    class function RunPowerShell(Ctx: TExecContext; const PsCmd: string;
+      RenderOutput: Boolean): TCommandResult;
   public
     class function RunExternal(Ctx: TExecContext; const ExeName: string;
       const Args: TArray<string>; const StdinData: string = '';
@@ -637,6 +641,169 @@ begin
   end;
 end;
 
+class function TShellEngine.IsPowerShellCommand(Ctx: TExecContext;
+  const Line: string; out PsCmd: string): Boolean;
+const
+  PsAliases: array[0..30] of string = (
+    'irm', 'iex', 'iwr', 'gci', 'sls', 'gc', 'sc', 'gi', 'gp', 'sp', 'rp',
+    'ni', 'ri', 'mi', 'cpi', 'gps', 'spps', 'gsv', 'sasv', 'spsv', 'gm',
+    'ft', 'fl', 'ogv', 'gwmi', 'gcim', 'gcm', 'gal', 'gjb', 'rjb', 'sajb'
+  );
+  PsPipePatterns: array[0..11] of string = (
+    '$env:', '$psversiontable', '| foreach-object', '| where-object',
+    '| select-object', '| format-table', '| format-list', '| out-',
+    '| iex', '| % {', '| ? {', '| convertto-json'
+  );
+var
+  Trimmed, LowerTrim, FirstTok, Pat, A: string;
+  I, DashPos: Integer;
+  IsVerbNoun: Boolean;
+begin
+  Result := False;
+  PsCmd := '';
+  Trimmed := Trim(Line);
+  if Trimmed = '' then Exit;
+
+  // Explicit force prefixes: "ps1 <cmd>" or "ps: <cmd>"
+  LowerTrim := LowerCase(Trimmed);
+  if LowerTrim.StartsWith('ps1 ') then
+  begin
+    PsCmd := Trim(Copy(Trimmed, 5, MaxInt));
+    Exit(PsCmd <> '');
+  end;
+  if LowerTrim.StartsWith('ps:') then
+  begin
+    PsCmd := Trim(Copy(Trimmed, 4, MaxInt));
+    Exit(PsCmd <> '');
+  end;
+
+  // Allow disabling auto-passthrough via `let AWCLI_PS_AUTO = false`
+  var AutoFlag := LowerCase(Trim(Ctx.GetVar('AWCLI_PS_AUTO')));
+  if (AutoFlag = 'false') or (AutoFlag = '0') or (AutoFlag = 'off') then
+    Exit;
+
+  // Unmistakable PowerShell syntax anywhere in the command line
+  if Trimmed.StartsWith('& ') or Trimmed.StartsWith('[') then
+  begin
+    PsCmd := Trimmed;
+    Exit(True);
+  end;
+  for Pat in PsPipePatterns do
+    if Pos(Pat, LowerTrim) > 0 then
+    begin
+      PsCmd := Trimmed;
+      Exit(True);
+    end;
+
+  // Extract first token
+  I := 1;
+  while (I <= Length(Trimmed)) and not CharInSet(Trimmed[I], [' ', #9, '|', ';', '(']) do
+    Inc(I);
+  FirstTok := Copy(Trimmed, 1, I - 1);
+  if FirstTok = '' then Exit;
+
+  // Never shadow native awcli commands, user aliases, or real executables on PATH
+  if TCommandRegistry.Instance.Find(FirstTok) <> nil then Exit;
+  if Ctx.Aliases.ContainsKey(FirstTok) then Exit;
+  if ResolveExecutable(Ctx, FirstTok) <> '' then Exit;
+
+  // Known PowerShell aliases (irm, iex, iwr, gci, sls, etc.)
+  for A in PsAliases do
+    if SameText(FirstTok, A) then
+    begin
+      PsCmd := Trimmed;
+      Exit(True);
+    end;
+
+  // PowerShell Verb-Noun cmdlet pattern (e.g., Get-Process, Invoke-WebRequest, Test-NetConnection)
+  DashPos := Pos('-', FirstTok);
+  if (DashPos > 1) and (DashPos < Length(FirstTok)) then
+  begin
+    IsVerbNoun := True;
+    for I := 1 to DashPos - 1 do
+      if not CharInSet(FirstTok[I], ['A'..'Z', 'a'..'z']) then
+      begin
+        IsVerbNoun := False;
+        Break;
+      end;
+    if IsVerbNoun and not CharInSet(FirstTok[DashPos + 1], ['A'..'Z', 'a'..'z']) then
+      IsVerbNoun := False;
+    if IsVerbNoun then
+      for I := DashPos + 1 to Length(FirstTok) do
+        if not CharInSet(FirstTok[I], ['A'..'Z', 'a'..'z', '0'..'9', '-']) then
+        begin
+          IsVerbNoun := False;
+          Break;
+        end;
+    if IsVerbNoun then
+    begin
+      PsCmd := Trimmed;
+      Exit(True);
+    end;
+  end;
+end;
+
+class function TShellEngine.RunPowerShell(Ctx: TExecContext; const PsCmd: string;
+  RenderOutput: Boolean): TCommandResult;
+var
+  PsExe: string;
+  ExtRes: TExternalProcResult;
+  UsePassThrough: Boolean;
+  JObj: TJSONObject;
+begin
+  if ResolveExecutable(Ctx, 'pwsh') <> '' then
+    PsExe := 'pwsh'
+  else
+    PsExe := 'powershell';
+
+  UsePassThrough := RenderOutput and Ctx.Interactive and (not Ctx.AgentMode) and
+    (not Ctx.Quiet) and (Ctx.Format <> ofJson) and (Ctx.Format <> ofNdJson);
+
+  ExtRes := RunExternal(Ctx, PsExe,
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', PsCmd],
+    Ctx.StdinText, 120000, False, UsePassThrough);
+
+  Ctx.LastExitCode := ExtRes.ExitCode;
+
+  if ExtRes.ErrorMessage <> '' then
+    Result := TCommandResult.Fail(ExtRes.ErrorMessage, ExtRes.ExitCode)
+  else if ExtRes.ExitCode <> 0 then
+  begin
+    var ErrMsg := Trim(ExtRes.StdErr);
+    if ErrMsg = '' then ErrMsg := Trim(ExtRes.StdOut);
+    if ErrMsg = '' then ErrMsg := Format('PowerShell exited with code %d', [ExtRes.ExitCode]);
+    Result := TCommandResult.Fail(ErrMsg, ExtRes.ExitCode);
+  end
+  else if UsePassThrough then
+    Result := TCommandResult.Ok('', nil)
+  else
+  begin
+    JObj := TJSONObject.Create;
+    JObj.AddPair('shell', PsExe);
+    JObj.AddPair('command', PsCmd);
+    JObj.AddPair('exitCode', TJSONNumber.Create(ExtRes.ExitCode));
+    JObj.AddPair('stdout', ExtRes.StdOut);
+    JObj.AddPair('stderr', ExtRes.StdErr);
+    var Combined := ExtRes.StdOut;
+    if ExtRes.StdErr <> '' then Combined := Combined + ExtRes.StdErr;
+    Result := TCommandResult.Ok(Combined, JObj);
+  end;
+
+  if RenderOutput and not Ctx.Quiet then
+  begin
+    var OutText := TConsoleHelper.RenderResult(Result, Ctx.Format, Ctx.NoColor, True);
+    if OutText <> '' then
+    begin
+      if not Result.Success and (Ctx.Format <> ofJson) and (Ctx.Format <> ofNdJson) then
+        TConsoleHelper.WriteErrLn(OutText)
+      else if OutText.EndsWith(#10) then
+        TConsoleHelper.WriteOut(OutText)
+      else
+        TConsoleHelper.WriteOutLn(OutText);
+    end;
+  end;
+end;
+
 class function TShellEngine.ExecuteLine(Ctx: TExecContext; const Line: string;
   RenderOutput: Boolean): TCommandResult;
 var
@@ -645,12 +812,17 @@ var
   ShouldRun: Boolean;
   PipeRes: TCommandResult;
   OutText: string;
+  PsCmd: string;
 begin
   Result := TCommandResult.Ok('');
   if Trim(Line) = '' then
     Exit;
 
   Ctx.History.Add(Line);
+
+  // Seamless PowerShell auto-passthrough for pasted PS cmdlets/pipelines (or explicit `ps1` / `ps:`)
+  if IsPowerShellCommand(Ctx, Line, PsCmd) then
+    Exit(RunPowerShell(Ctx, PsCmd, RenderOutput));
   Pipelines := TShellParser.ParseLine(Line, Ctx);
   if Length(Pipelines) = 0 then
     Exit;

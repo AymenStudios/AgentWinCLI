@@ -76,7 +76,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.awsh",
-          "match": "^\\s*(ls|cd|pwd|tree|cat|head|tail|stat|write|edit|cp|mv|rm|mkdir|touch|find|hash|diff|zip|unzip|du|sort|uniq|exists|eol|grep|replace|outline|wc|json|project|git|build|todo|loc|encode|decode|uuid|ini|delphi|docgen|sdd|tdd|adr|changelog|audit|db|mem|task|kb|agent|ui|net|http|reg|svc|terminal|mcp|ps|kill|sysinfo|clip|env|path|which|echo|alias|history|sleep|exec|run|eval|vars|help|version|clear|exit)\\b"
+          "match": "^\\s*(ls|cd|pwd|tree|cat|head|tail|stat|write|edit|cp|mv|rm|mkdir|touch|find|hash|diff|zip|unzip|du|sort|uniq|exists|eol|grep|replace|outline|wc|json|project|git|build|todo|loc|encode|decode|uuid|ini|delphi|docgen|sdd|tdd|adr|changelog|audit|db|mem|task|kb|agent|ui|net|http|reg|svc|terminal|update|mcp|ps|kill|sysinfo|clip|env|path|which|echo|alias|history|sleep|exec|run|eval|vars|help|version|clear|exit)\\b"
         }
       ]
     },

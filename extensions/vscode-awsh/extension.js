@@ -55,6 +55,7 @@ const DOCS = {
   net: '**net** `<ports|dns|ip|tcping|scan|ping|download|serve>` — Native Windows networking toolkit.',
   mcp: '**mcp** `[status|install|uninstall]` — Start MCP 2024-11-05 stdio server (no args) or auto-configure detected AI agents.',
   terminal: '**terminal** `<install|uninstall|status>` — Manage the Windows Terminal profile for AgentWinCLI.',
+  update: '**update** `<check|install|notes> [--portable] [--silent] [--force]` — Self-update AgentWinCLI directly from GitHub Releases.',
   sdd: '**sdd** `<init|new|list|check>` — Spec-Driven Development scaffolding & requirement traceability.',
   tdd: '**tdd** `<init|new|run>` — Test-Driven Development harness & runner.',
   audit: '**audit** `[dir]` — Static security & code quality audit.'
@@ -70,6 +71,7 @@ const SUBCOMMANDS = {
   net: ['ports', 'dns', 'ip', 'tcping', 'scan', 'ping', 'download', 'serve'],
   mcp: ['status', 'install', 'uninstall'],
   terminal: ['install', 'uninstall', 'status'],
+  update: ['check', 'install', 'notes', 'status'],
   sdd: ['init', 'new', 'list', 'check'],
   tdd: ['init', 'new', 'run'],
   adr: ['new', 'list'],
@@ -81,7 +83,7 @@ const SUBCOMMANDS = {
 
 const KEYWORDS = ['let', 'set', 'unset', 'inc', 'dec', 'if', 'elif', 'else', 'match', 'case', 'default', 'for', 'in', 'while', 'break', 'continue', 'fn', 'return', 'try', 'catch', 'end', 'assert', 'import', 'true', 'false'];
 const BUILTIN_FUNCS = ['len', 'upper', 'lower', 'trim', 'replace', 'contains', 'startswith', 'endswith', 'substr', 'regex_match', 'regex_replace', 'count_lines', 'exists', 'isfile', 'isdir', 'read', 'path_join', 'basename', 'dirname', 'ext', 'env', 'json_get', 'int', 'str', 'min', 'max', 'abs', 'now', 'date', 'uuid'];
-const COMMANDS = ['ls', 'cd', 'pwd', 'tree', 'cat', 'head', 'tail', 'stat', 'write', 'edit', 'cp', 'mv', 'rm', 'mkdir', 'touch', 'find', 'hash', 'diff', 'zip', 'unzip', 'du', 'sort', 'uniq', 'exists', 'eol', 'grep', 'replace', 'outline', 'wc', 'json', 'project', 'git', 'build', 'todo', 'loc', 'encode', 'decode', 'uuid', 'ini', 'delphi', 'docgen', 'sdd', 'tdd', 'adr', 'changelog', 'audit', 'db', 'mem', 'task', 'kb', 'agent', 'ui', 'net', 'http', 'reg', 'svc', 'terminal', 'mcp', 'ps', 'kill', 'sysinfo', 'clip', 'env', 'path', 'which', 'echo', 'alias', 'history', 'sleep', 'exec', 'run', 'eval', 'vars', 'help', 'version', 'clear', 'exit'];
+const COMMANDS = ['ls', 'cd', 'pwd', 'tree', 'cat', 'head', 'tail', 'stat', 'write', 'edit', 'cp', 'mv', 'rm', 'mkdir', 'touch', 'find', 'hash', 'diff', 'zip', 'unzip', 'du', 'sort', 'uniq', 'exists', 'eol', 'grep', 'replace', 'outline', 'wc', 'json', 'project', 'git', 'build', 'todo', 'loc', 'encode', 'decode', 'uuid', 'ini', 'delphi', 'docgen', 'sdd', 'tdd', 'adr', 'changelog', 'audit', 'db', 'mem', 'task', 'kb', 'agent', 'ui', 'net', 'http', 'reg', 'svc', 'terminal', 'update', 'mcp', 'ps', 'kill', 'sysinfo', 'clip', 'env', 'path', 'which', 'echo', 'alias', 'history', 'sleep', 'exec', 'run', 'eval', 'vars', 'help', 'version', 'clear', 'exit'];
 
 function getExePath() {
   return vscode.workspace.getConfiguration('awcli').get('executablePath', 'awcli') || 'awcli';
